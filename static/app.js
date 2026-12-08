@@ -1,0 +1,271 @@
+// Dashboard for hotel-temperaturstyring. Henter tilstand fra API'et hvert sekund.
+
+const ACTION_LABEL = {
+  heat: "Varmer",
+  cool: "Køler",
+  maintain: "Holder",
+  manual_review: "Manuel kontrol",
+};
+const ANOMALY_LABEL = {
+  very_cold: "Meget koldt",
+  very_hot: "Meget varmt",
+  sensor_out_of_range: "Urealistisk måling",
+  sudden_change: "Pludseligt spring",
+  no_response: "Ingen reaktion",
+};
+
+let state = null;
+let scenarios = { room: {}, weather: {} };
+let selected = null;
+let detail = null;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
+const fmt = (n) => (n === null || n === undefined ? "–" : `${Number(n).toFixed(1)} °C`);
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+  const res = await fetch(path, options);
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return res.json();
+}
+
+// --- Små grafer -----------------------------------------------------------------
+
+function chart(temps, setpoints, target) {
+  const width = 340, height = 160, pad = 28;
+  const all = temps.concat(setpoints, [target]);
+  const min = Math.floor(Math.min(...all) - 1);
+  const max = Math.ceil(Math.max(...all) + 1);
+  const n = Math.max(temps.length, 2);
+  const x = (i) => pad + (i / (n - 1)) * (width - pad - 6);
+  const y = (v) => 6 + (1 - (v - min) / (max - min)) * (height - 26);
+  const line = (vals, color, dash = "") =>
+    `<polyline points="${vals.map((v, i) => `${x(i)},${y(v)}`).join(" ")}" fill="none"
+      stroke="${color}" stroke-width="2" ${dash ? `stroke-dasharray="${dash}"` : ""} />`;
+  let grid = "";
+  const stepSize = Math.max(1, Math.round((max - min) / 4));
+  for (let v = min; v <= max; v += stepSize) {
+    grid += `<line x1="${pad}" x2="${width}" y1="${y(v)}" y2="${y(v)}" stroke="#eceef2" />
+      <text x="${pad - 4}" y="${y(v) + 4}" font-size="10" text-anchor="end" fill="#6b7385">${v}°</text>`;
+  }
+  const hours = ((n - 1) * 10) / 60;
+  return `<svg class="chart" viewBox="0 0 ${width} ${height}">
+    ${grid}
+    <line x1="${pad}" x2="${width}" y1="${y(target)}" y2="${y(target)}" stroke="#2e9d6a" stroke-dasharray="2 3" />
+    ${line(setpoints, "#9aa3b5", "5 4")}
+    ${line(temps, "#1d2433")}
+    <text x="${pad}" y="${height - 4}" font-size="10" fill="#6b7385">-${hours.toFixed(1)} t</text>
+    <text x="${width}" y="${height - 4}" font-size="10" text-anchor="end" fill="#6b7385">nu</text>
+  </svg>`;
+}
+
+// --- Rendering ------------------------------------------------------------------
+
+function renderHeader() {
+  $("simTime").textContent = state.sim_time;
+  $("outdoor").textContent = fmt(state.outdoor);
+  $("forecast").textContent = state.forecast.map((v) => v.toFixed(0)).join(" / ") + " °C";
+  const badge = $("weatherBadge");
+  badge.textContent = state.weather ? `Vejr: ${state.weather}` : "";
+  badge.classList.toggle("hidden", !state.weather);
+  const run = $("btnRun");
+  run.textContent = state.running ? "⏸ Pause" : "▶ Start simulering";
+  $("season").value = state.season;
+}
+
+function renderSummary() {
+  const rooms = state.rooms;
+  const count = (fn) => rooms.filter(fn).length;
+  const openAlerts = state.alerts.filter((a) => !a.acknowledged).length;
+  const avg = rooms.reduce((s, r) => s + r.temperature, 0) / rooms.length;
+  $("summary").innerHTML = [
+    ["Værelser", rooms.length],
+    ["Gns. temperatur", fmt(avg)],
+    ["Varmer", count((r) => r.action === "heat")],
+    ["Køler", count((r) => r.action === "cool")],
+    ["Manuel kontrol", count((r) => r.locked)],
+    ["Åbne alarmer", openAlerts],
+  ].map(([label, value]) => `<div class="stat"><span class="label">${label}</span><strong>${value}</strong></div>`).join("");
+}
+
+function renderFloorFilter() {
+  const select = $("floorFilter");
+  const floors = [...new Set(state.rooms.map((r) => r.floor))].sort((a, b) => a - b);
+  const current = select.value;
+  select.innerHTML = '<option value="all">Alle etager</option>' +
+    floors.map((f) => `<option value="${f}">Etage ${f}</option>`).join("");
+  select.value = floors.map(String).includes(current) ? current : "all";
+}
+
+function isActive(r) {
+  return r.status !== "ok" || r.action !== "maintain" || r.scenario;
+}
+
+function renderRooms() {
+  const floorChoice = $("floorFilter").value;
+  const onlyProblems = $("onlyProblems").checked;
+  const floors = {};
+  state.rooms
+    .filter((r) => floorChoice === "all" || String(r.floor) === floorChoice)
+    .filter((r) => !onlyProblems || isActive(r))
+    .forEach((r) => (floors[r.floor] = floors[r.floor] || []).push(r));
+  const keys = Object.keys(floors).sort((a, b) => a - b);
+  if (!keys.length) {
+    $("floors").innerHTML = '<p class="muted">Ingen værelser matcher filteret.</p>';
+    return;
+  }
+  $("floors").innerHTML = keys.map((floor) => {
+    const rooms = floors[floor];
+    const alarms = rooms.filter((r) => r.status !== "ok").length;
+    return `
+    <div class="floor">
+      <h3>Etage ${esc(floor)} <span>· ${rooms.length} værelser${alarms ? ` · ${alarms} med alarm` : ""}</span></h3>
+      <div class="grid">
+        ${rooms.map((r) => `
+          <div class="room ${r.status} ${r.occupied ? "" : "vacant"} ${r.number === selected ? "selected" : ""}"
+               data-room="${esc(r.number)}" title="${esc(r.number)}: ${ACTION_LABEL[r.action]}${r.scenario ? " · " + esc(r.scenario) : ""}">
+            ${r.action !== "maintain" ? `<i class="act ${r.action}"></i>` : ""}
+            <span class="num">${esc(r.number)}</span>
+            <span class="temp">${r.temperature.toFixed(1)}°</span>
+          </div>`).join("")}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderDetail() {
+  const r = detail;
+  if (!r) return;
+  const anomalies = r.anomaly_types.map((t) => ANOMALY_LABEL[t] || t).join(", ") || "Ingen";
+  $("detail").innerHTML = `
+    <div class="panel-head">
+      <h2>Værelse ${esc(r.number)}</h2>
+      <span class="chip ${r.action}">${ACTION_LABEL[r.action]}</span>
+    </div>
+    ${chart(r.history, r.setpoint_history, r.target)}
+    <div class="legend">
+      <span><i style="background:#1d2433"></i>Målt</span>
+      <span><i style="background:#9aa3b5"></i>Anbefalet</span>
+      <span><i style="background:#2e9d6a"></i>Komfort</span>
+    </div>
+    <p class="label">Etage ${esc(r.floor)} · vinduer mod ${esc(r.orientation)}${r.scenario ? ` · scenarie: <b>${esc(r.scenario)}</b>` : ""}</p>
+    <div class="detail-grid">
+      <div><span class="label">Målt temperatur</span><strong>${fmt(r.temperature)}</strong></div>
+      <div><span class="label">Anbefalet</span><strong>${fmt(r.recommended)}</strong></div>
+      <div><span class="label">Regulering dette skridt</span><strong>${r.adjustment > 0 ? "+" : ""}${r.adjustment.toFixed(1)} °C</strong></div>
+      <div><span class="label">Model-sikkerhed</span><strong>${Math.round(r.confidence * 100)} %</strong></div>
+      <div><span class="label">Komforttemperatur</span><strong>${fmt(r.target)}</strong></div>
+      <div><span class="label">Anomalier</span><strong>${esc(anomalies)}</strong></div>
+    </div>
+    <div class="explanation">${esc(r.explanation || "Ingen beslutning endnu. Start simuleringen.")}</div>
+    <label><input type="checkbox" id="occupied" ${r.occupied ? "checked" : ""}> Værelset er optaget</label>
+    <p class="label" style="margin-top:12px">Start et scenarie på dette værelse</p>
+    <div class="scenarios">
+      ${Object.entries(scenarios.room).map(([key, label]) =>
+        `<button class="small" data-scenario="${key}">${esc(label)}</button>`).join("")}
+    </div>`;
+  $("occupied").onchange = (e) =>
+    api(`/api/rooms/${encodeURIComponent(r.number)}/occupancy`, { occupied: e.target.checked }).then(refresh);
+}
+
+function renderAlerts() {
+  const open = state.alerts.filter((a) => !a.acknowledged).length;
+  const badge = $("alertCount");
+  badge.textContent = open;
+  badge.classList.toggle("zero", open === 0);
+  if (!state.alerts.length) {
+    $("alerts").innerHTML = '<p class="muted">Ingen alarmer endnu.</p>';
+    return;
+  }
+  $("alerts").innerHTML = state.alerts.slice(0, 50).map((a) => `
+    <div class="alert ${a.severity} ${a.acknowledged ? "acknowledged" : ""}">
+      <div class="row">
+        <strong data-room="${esc(a.room)}" style="cursor:pointer">Værelse ${esc(a.room)} · ${esc(ANOMALY_LABEL[a.type] || a.type)}</strong>
+        ${a.acknowledged ? '<span class="muted">Kvitteret</span>'
+          : `<button class="small" data-ack="${a.id}">Kvittér</button>`}
+      </div>
+      <p>${esc(a.message)}</p>
+      <span class="label">${esc(a.time)}</span>
+    </div>`).join("");
+}
+
+function render() {
+  renderHeader();
+  if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
+  renderSummary();
+  renderRooms();
+  renderDetail();
+  renderAlerts();
+}
+
+async function refresh() {
+  try {
+    state = await api("/api/state");
+    if (selected && !state.rooms.some((r) => r.number === selected)) selected = null;
+    if (!selected && state.rooms.length) selected = state.rooms[0].number;
+    detail = selected ? await api(`/api/rooms/${encodeURIComponent(selected)}`) : null;
+    render();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+// --- Knapper --------------------------------------------------------------------
+
+$("btnRun").onclick = async () => {
+  if (state.running) await api("/api/simulation/stop", {});
+  else await api("/api/simulation/start", { speed: Number($("speed").value) });
+  refresh();
+};
+$("speed").onchange = () => state.running && api("/api/simulation/start", { speed: Number($("speed").value) });
+$("btnStep").onclick = () => api("/api/simulation/step", {}).then(refresh);
+$("btnReset").onclick = () => api("/api/simulation/reset", { season: $("season").value }).then(refresh);
+$("season").onchange = () => api("/api/simulation/reset", { season: $("season").value }).then(refresh);
+document.querySelectorAll("[data-weather]").forEach((b) => {
+  b.onclick = () => api("/api/weather", { scenario: b.dataset.weather }).then(refresh);
+});
+
+document.addEventListener("click", (e) => {
+  const room = e.target.closest("[data-room]");
+  if (room) { selected = room.dataset.room; refresh(); return; }
+  const ack = e.target.closest("[data-ack]");
+  if (ack) { api(`/api/alerts/${ack.dataset.ack}/acknowledge`, {}).then(refresh); return; }
+  const sc = e.target.closest("[data-scenario]");
+  if (sc && selected) {
+    api(`/api/rooms/${encodeURIComponent(selected)}/scenario`, { scenario: sc.dataset.scenario }).then(refresh);
+  }
+});
+
+$("btnTests").onclick = async () => {
+  $("testDialog").classList.remove("hidden");
+  $("testSummary").textContent = "Kører tests…";
+  $("testSummary").className = "muted";
+  $("testOutput").textContent = "";
+  try {
+    const result = await api("/api/tests/run", {});
+    $("testSummary").textContent = (result.passed ? "Alle tests bestået: " : "Nogle tests fejlede: ") + result.summary;
+    $("testSummary").className = result.passed ? "pass" : "fail";
+    $("testOutput").textContent = result.output;
+  } catch (err) {
+    $("testSummary").textContent = "Kunne ikke køre tests: " + err.message;
+    $("testSummary").className = "fail";
+  }
+};
+$("closeTests").onclick = () => $("testDialog").classList.add("hidden");
+
+// --- Start ----------------------------------------------------------------------
+
+(async () => {
+  scenarios = await api("/api/scenarios");
+  await refresh();
+  $("floorFilter").onchange = render;
+  $("onlyProblems").onchange = render;
+  setInterval(refresh, 1000);
+})();
