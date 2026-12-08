@@ -44,6 +44,14 @@ def ensure_environment() -> None:
     MARKER.write_text(wanted)
 
 
+def ensure_env_file() -> None:
+    """Lav .env ud fra .env.example første gang, så mail-opsætningen kan udfyldes."""
+    env, example = ROOT / ".env", ROOT / ".env.example"
+    if not env.exists() and example.exists():
+        env.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        print("Oprettede filen .env – udfyld den, hvis alarmer skal sendes på mail.")
+
+
 def open_browser_later() -> None:
     time.sleep(2.5)
     webbrowser.open(URL)
@@ -53,6 +61,7 @@ def main() -> None:
     if sys.version_info < (3, 9):
         sys.exit("Python 3.9 eller nyere kræves.")
     ensure_environment()
+    ensure_env_file()
     print(f"\nDashboard:  {URL}\nAPI-docs:   {URL}/docs\nStop:       Ctrl+C\n")
     threading.Thread(target=open_browser_later, daemon=True).start()
     try:

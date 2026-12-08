@@ -36,6 +36,8 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 - **Filter** – vælg én etage, eller vis kun værelser med alarm eller aktiv regulering.
 - **Klik på et værelse** – se graf for de seneste 12 timer, anbefalet temperatur, forklaring,
   og start et scenarie: *Åbent vindue*, *Sensorfejl*, *Anlæg virker ikke*, *Varme sidder fast på fuld*.
+  Et åbent vindue forbliver åbent, indtil du trykker **Luk vinduet**. De andre scenarier kan også
+  stoppes før tid.
 - **Alarmer** – nye anomalier dukker op her. Et værelse i "manuel kontrol" får slukket anlægget,
   indtil du trykker **Kvittér** på dets alarmer. Systemet gør aldrig selv noget risikabelt.
 - **✓ Kør tests** – kører alle automatiske tests og viser resultatet.
@@ -45,10 +47,42 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 1. Tryk **Start simulering**. Værelserne holder sig omkring deres komforttemperatur.
 2. Klik på et værelse og vælg **Åbent vindue**. Temperaturen falder, systemet prøver at varme,
    og efter ca. 30 min kommer alarmerne "Ingen reaktion" og "Meget koldt".
+   Tryk **Luk vinduet**, når du har set nok.
 3. Vælg **Sensorfejl** på et andet værelse. Målingen springer 9 °C, og værelset går straks i
    manuel kontrol.
 4. Tryk **Kvittér** på alarmerne, og værelset overgår til automatisk styring igen.
 5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
+
+## Alarmer på mail
+
+Hver gang der opstår en **ny** alarm, kan prototypen sende en mail. Den samme alarm sendes
+ikke igen, før den er kvitteret, og der sendes højst 10 mails pr. minut.
+Uden opsætning kører alt som normalt, og alarmerne vises kun i dashboardet.
+
+**Opsætning:**
+
+1. Kør `python3 start.py` én gang. Så opretter den filen `.env` i projektmappen.
+2. Åbn `.env` i VS Code og udfyld felterne, fx:
+
+```
+SMTP_HOST=smtp.office365.com
+SMTP_PORT=587
+SMTP_USER=din-afsender@stud.ek.dk
+SMTP_PASSWORD=din-adgangskode
+ALERT_EMAIL_FROM=din-afsender@stud.ek.dk
+ALERT_EMAIL_TO=modtager@stud.ek.dk
+```
+
+3. Gem filen, stop prototypen (Ctrl + C) og start den igen med `python3 start.py`.
+4. Tryk **Send testmail** i alarmpanelet for at tjekke, at det virker.
+
+`.env` indeholder din adgangskode og bliver **aldrig** lagt på GitHub (den står i `.gitignore`).
+
+**Hvis testmailen fejler:** Skolemails ligger typisk hos Microsoft 365. Mange skoler har slået
+afsendelse med almindelig adgangskode (SMTP AUTH) fra, og Microsoft slår det som standard fra
+fra slutningen af 2026. Kræver kontoen to-faktor-login, skal man bruge en *app-adgangskode*.
+Virker det ikke, kan man bruge en anden mailkonto som afsender, fx Gmail med en app-adgangskode
+(`SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`).
 
 ## Værelser og fiktive data
 
@@ -82,6 +116,7 @@ app/
   simulator.py       Simuleret gradvis regulering
   service.py         Samler de tre dele til én anbefaling
   hotel.py           Simulering af hele hotellet: fiktive værelser, fysik, scenarier, alarmer
+  notifier.py        Sender mail ved nye alarmer (opsætning i .env)
   logging_config.py  Logning af anbefalinger, anomalier og handlinger
   main.py            FastAPI: API-endpoints og dashboard
 static/              Dashboardet (HTML, CSS, JavaScript – ingen build-trin)
@@ -150,9 +185,12 @@ scenarier, alarmer, kvittering og værelseslisten.
 | GET | `/api/rooms/{nummer}` | Ét værelse med temperaturhistorik |
 | POST | `/api/simulation/start` / `stop` / `step` / `reset` | Styr simuleringen |
 | POST | `/api/rooms/{nummer}/scenario` | Start et scenarie på et værelse |
+| POST | `/api/rooms/{nummer}/scenario/stop` | Stop et scenarie, fx luk vinduet |
 | POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt |
 | POST | `/api/weather` | Start hedebølge eller kuldeperiode |
 | POST | `/api/alerts/{id}/acknowledge` | Kvittér for en alarm |
+| GET | `/api/email/status` | Er mail sat op, og hvor mange er sendt |
+| POST | `/api/email/test` | Send en testmail |
 | POST | `/api/tests/run` | Kør de automatiske tests |
 
 ## Eksempler på API-kald (enkelt værelse)
