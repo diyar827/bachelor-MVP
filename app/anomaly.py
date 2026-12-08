@@ -18,7 +18,13 @@ def detect(
     room: float,
     recent: Optional[List[float]] = None,
     hvac_active_minutes: int = 0,
+    hvac_mode: Optional[str] = None,
 ) -> AnomalyResult:
+    """Find anomalier i en måling.
+
+    recent: seneste målinger (ældste først), som dækker perioden anlægget har kørt.
+    hvac_mode: 'heat' eller 'cool', hvis anlægget aktuelt varmer/køler.
+    """
     recent = list(recent or [])
     readings = recent + [room]
     types: List[str] = []
@@ -37,13 +43,22 @@ def detect(
             f"Pludselig temperaturændring på {max(jumps):.1f} °C mellem to målinger – mulig sensorfejl."
         )
 
-    # 3) Temperaturen flytter sig ikke, selvom anlægget har kørt længe
+    # 3) Temperaturen reagerer ikke, selvom anlægget har kørt længe.
+    #    Kendes retningen (heat/cool), skal temperaturen bevæge sig den vej;
+    #    ellers kræves blot, at den har ændret sig.
     if hvac_active_minutes >= config.STUCK_MINUTES and len(readings) >= 3:
-        if max(readings) - min(readings) <= config.STUCK_RANGE:
+        change = readings[-1] - readings[0]
+        if hvac_mode == "heat":
+            stuck = change <= config.STUCK_RANGE
+        elif hvac_mode == "cool":
+            stuck = change >= -config.STUCK_RANGE
+        else:
+            stuck = max(readings) - min(readings) <= config.STUCK_RANGE
+        if stuck:
             types.append("no_response")
             alerts.append(
-                f"Temperaturen har ikke ændret sig, selvom anlægget har været aktivt i "
-                f"{hvac_active_minutes} min – mulig fejl på anlæg eller sensor."
+                f"Temperaturen reagerer ikke, selvom anlægget har været aktivt i "
+                f"{hvac_active_minutes} min – mulig fejl på anlæg eller sensor, eller et åbent vindue."
             )
 
     sensor_problem = bool(types)

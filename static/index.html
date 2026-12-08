@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hotel-temperaturstyring · prototype</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Hotel-temperaturstyring</h1>
+      <span class="tag">Prototype · fiktive data · simuleret styring</span>
+    </div>
+    <div class="clock">
+      <div><span class="label">Simuleret tid</span><strong id="simTime">–</strong></div>
+      <div><span class="label">Ude nu</span><strong id="outdoor">–</strong></div>
+      <div><span class="label">Prognose +1/+2/+3 t</span><strong id="forecast">–</strong></div>
+      <div id="weatherBadge" class="badge hidden"></div>
+    </div>
+  </header>
+
+  <section class="controls">
+    <div class="group">
+      <button id="btnRun" class="primary">▶ Start simulering</button>
+      <button id="btnStep">Ét skridt (10 min)</button>
+      <label>Hastighed
+        <select id="speed">
+          <option value="1">Langsom</option>
+          <option value="2" selected>Normal</option>
+          <option value="6">Hurtig</option>
+          <option value="10">Meget hurtig</option>
+        </select>
+      </label>
+    </div>
+    <div class="group">
+      <label>Årstid
+        <select id="season">
+          <option value="vinter">Vinter</option>
+          <option value="sommer">Sommer</option>
+        </select>
+      </label>
+      <button id="btnReset">Nulstil</button>
+    </div>
+    <div class="group">
+      <span class="label">Vejr</span>
+      <button data-weather="heatwave">☀ Hedebølge</button>
+      <button data-weather="cold_snap">❄ Kuldeperiode</button>
+    </div>
+    <div class="group right">
+      <button id="btnTests">✓ Kør tests</button>
+    </div>
+  </section>
+
+  <main class="layout">
+    <section>
+      <div class="summary" id="summary"></div>
+      <div class="filters">
+        <label>Etage
+          <select id="floorFilter"><option value="all">Alle etager</option></select>
+        </label>
+        <label><input type="checkbox" id="onlyProblems"> Vis kun værelser med alarm eller aktiv regulering</label>
+        <span class="legend-inline">
+          <span><i class="dot heat"></i>Varmer</span>
+          <span><i class="dot cool"></i>Køler</span>
+          <span><i class="dot warn"></i>Advarsel</span>
+          <span><i class="dot crit"></i>Manuel kontrol</span>
+        </span>
+      </div>
+      <div id="floors"></div>
+    </section>
+
+    <aside class="side">
+      <div class="panel" id="detail">
+        <p class="muted">Klik på et værelse for at se detaljer, graf og scenarier.</p>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Alarmer</h2>
+          <span id="alertCount" class="count">0</span>
+        </div>
+        <div id="alerts"><p class="muted">Ingen alarmer endnu.</p></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="testDialog" class="dialog hidden">
+    <div class="dialog-box">
+      <div class="panel-head">
+        <h2>Automatiske tests</h2>
+        <button id="closeTests">Luk</button>
+      </div>
+      <p id="testSummary" class="muted">Kører…</p>
+      <pre id="testOutput"></pre>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

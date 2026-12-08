@@ -1,12 +1,67 @@
-# Bachelor MVP – AI-baseret temperaturstyring af et hotelværelse
+# Bachelor MVP – AI-baseret temperaturstyring af et hotel
 
-Et lille **proof of concept**, der viser idéen bag automatisk temperaturstyring på et
-hotelværelse. Det er ikke en rigtig prototype: data er syntetiske, ML-modellen er en
-simpel demonstration, og den fysiske styring er **simuleret**.
+En **prototype** med web-dashboard, der viser idéen bag automatisk temperaturstyring på
+hotelværelser. Alle data er **fiktive**, ML-modellen er en simpel demonstration, og den
+fysiske styring er **simuleret**.
 
-## Hvad systemet gør
+## Kom i gang (én kommando)
 
-For ét værelse tager systemet imod rumtemperatur, udetemperatur, vejrudsigt, tidspunkt,
+Kræver Python 3.9 eller nyere (findes allerede på en Mac).
+
+1. Åbn mappen i VS Code.
+2. Åbn terminalen i VS Code: menuen **Terminal → New Terminal**.
+3. Skriv denne kommando og tryk Enter:
+
+```bash
+python3 start.py
+```
+
+Første gang installeres de nødvendige pakker automatisk (tager et minuts tid).
+Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
+
+**Stop** prototypen ved at klikke i terminalen og trykke **Ctrl + C**.
+(På Windows hedder kommandoen `python start.py`.)
+
+## Dashboardet
+
+![Dashboard-oversigt: værelser pr. etage, detaljer og alarmer](docs/dashboard.png)
+
+- **▶ Start simulering** – tiden går (1 skridt = 10 simulerede minutter). **Ét skridt** kører kun ét.
+- **Hastighed** – hvor hurtigt simuleringen kører.
+- **Årstid + Nulstil** – start forfra med vinter- eller sommervejr.
+- **Vejr** – start en hedebølge eller kuldeperiode for hele hotellet.
+- **Værelser pr. etage** – alle 404 værelser (001–027, 101–154, …, 701–753). Farven viser status:
+  gul = advarsel, rød = manuel kontrol. En prik viser, om værelset varmer (orange) eller køler (blå).
+  Grå numre er ledige værelser.
+- **Filter** – vælg én etage, eller vis kun værelser med alarm eller aktiv regulering.
+- **Klik på et værelse** – se graf for de seneste 12 timer, anbefalet temperatur, forklaring,
+  og start et scenarie: *Åbent vindue*, *Sensorfejl*, *Anlæg virker ikke*, *Varme sidder fast på fuld*.
+- **Alarmer** – nye anomalier dukker op her. Et værelse i "manuel kontrol" får slukket anlægget,
+  indtil du trykker **Kvittér** på dets alarmer. Systemet gør aldrig selv noget risikabelt.
+- **✓ Kør tests** – kører alle automatiske tests og viser resultatet.
+
+### Forslag til demo
+
+1. Tryk **Start simulering**. Værelserne holder sig omkring deres komforttemperatur.
+2. Klik på et værelse og vælg **Åbent vindue**. Temperaturen falder, systemet prøver at varme,
+   og efter ca. 30 min kommer alarmerne "Ingen reaktion" og "Meget koldt".
+3. Vælg **Sensorfejl** på et andet værelse. Målingen springer 9 °C, og værelset går straks i
+   manuel kontrol.
+4. Tryk **Kvittér** på alarmerne, og værelset overgår til automatisk styring igen.
+5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
+
+## Værelser og fiktive data
+
+Værelsesnumrene står i `data/rooms.json`. Hvert værelse får en fiktiv, men fast profil ud fra
+sit nummer: etage, verdenshjørne (sol), isolering, komforttemperatur (21–23 °C), start-temperatur
+og om det er optaget. Samme nummer giver altid samme data.
+
+Simuleringen (`app/hotel.py`) bruger simpel fysik: varmetab til udeluften, sol gennem vinduerne
+og anlæggets varme/køling (højst 0,4 °C pr. 10 min). Udetemperaturen følger et døgnforløb.
+
+## Hvad systemet gør (pr. værelse)
+
+For hvert værelse tager systemet imod rumtemperatur, udetemperatur, vejrudsigt, tidspunkt,
 belægning og ønsket komforttemperatur og returnerer:
 
 - en **anbefalet temperatur**
@@ -26,8 +81,12 @@ app/
   ml_model.py        Del 3: ML-prototype (lineær regression på syntetiske data)
   simulator.py       Simuleret gradvis regulering
   service.py         Samler de tre dele til én anbefaling
+  hotel.py           Simulering af hele hotellet: fiktive værelser, fysik, scenarier, alarmer
   logging_config.py  Logning af anbefalinger, anomalier og handlinger
-  main.py            FastAPI-endpoints
+  main.py            FastAPI: API-endpoints og dashboard
+static/              Dashboardet (HTML, CSS, JavaScript – ingen build-trin)
+data/rooms.json      Hotellets værelsesnumre
+start.py             Starter det hele med én kommando
 tests/               pytest-tests
 ```
 
@@ -57,26 +116,22 @@ tests/               pytest-tests
 > **ML-modellen er en prototype og ikke en produktionsklar AI-model.** Den trænes ved opstart
 > på 500 syntetiske datapunkter, fordi der ikke findes rigtige historiske data.
 
-## Installation
-
-Kræver Python 3.9 eller nyere. På Mac hedder kommandoen typisk `python3`.
+## Manuel installation (hvis du ikke vil bruge start.py)
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-## Kørsel
-
-```bash
 uvicorn app.main:app --reload
 ```
 
+- Dashboard: http://127.0.0.1:8000
 - Swagger-dokumentation: http://127.0.0.1:8000/docs
 - Health check: http://127.0.0.1:8000/health
 
 ## Test
+
+Tryk **✓ Kør tests** i dashboardet, eller kør i terminalen (med `.venv` aktiveret):
 
 ```bash
 pytest
@@ -84,9 +139,23 @@ pytest
 
 Testene dækker normalt, meget varmt og meget koldt værelse, ekstreme/ugyldige målinger,
 manglende data, varmere og koldere vejr, statuskoder for alle endpoints og at ingen
-ændring overskrider sikkerhedsgrænsen.
+ændring overskrider sikkerhedsgrænsen. Desuden testes hotel-simuleringen: fiktive data,
+scenarier, alarmer, kvittering og værelseslisten.
 
-## Eksempler på API-kald
+## Dashboard-API
+
+| Metode | Endpoint | Beskrivelse |
+|---|---|---|
+| GET | `/api/state` | Overblik: tid, vejr, alle værelser og alarmer |
+| GET | `/api/rooms/{nummer}` | Ét værelse med temperaturhistorik |
+| POST | `/api/simulation/start` / `stop` / `step` / `reset` | Styr simuleringen |
+| POST | `/api/rooms/{nummer}/scenario` | Start et scenarie på et værelse |
+| POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt |
+| POST | `/api/weather` | Start hedebølge eller kuldeperiode |
+| POST | `/api/alerts/{id}/acknowledge` | Kvittér for en alarm |
+| POST | `/api/tests/run` | Kør de automatiske tests |
+
+## Eksempler på API-kald (enkelt værelse)
 
 ### Anbefaling (varmt værelse)
 
@@ -163,3 +232,4 @@ svarer API'en med statuskode **422** og en beskrivelse af fejlen.
 | `target_temperature` | tal 16-26 | nej (22) | Ønsket komforttemperatur |
 | `recent_room_temperatures` | liste af tal | nej | Seneste målinger, ældste først |
 | `hvac_active_minutes` | heltal | nej (0) | Hvor længe varme/køling har kørt |
+| `hvac_mode` | `heat`/`cool` | nej | Hvad anlægget gør lige nu |
