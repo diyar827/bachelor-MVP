@@ -5,7 +5,7 @@ Det udfører aldrig selv risikable handlinger: ved mistanke om sensorfejl eller
 defekt anlæg er handlingen altid 'manual_review', og setpointet ændres ikke.
 """
 
-from typing import List
+from typing import List, Optional
 
 from app import config
 from app.logging_config import get_logger
@@ -16,7 +16,7 @@ logger = get_logger()
 
 def detect(
     room: float,
-    recent: List[float] | None = None,
+    recent: Optional[List[float]] = None,
     hvac_active_minutes: int = 0,
 ) -> AnomalyResult:
     recent = list(recent or [])
