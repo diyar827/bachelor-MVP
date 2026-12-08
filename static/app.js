@@ -165,17 +165,57 @@ function renderDetail() {
       <div><span class="label">Anomalier</span><strong>${esc(anomalies)}</strong></div>
     </div>
     <div class="explanation">${esc(r.explanation || "Ingen beslutning endnu. Start simuleringen.")}</div>
+    ${r.scenario ? `
+      <div class="scenario-active">
+        <span>Scenarie i gang: <b>${esc(r.scenario)}</b></span>
+        <button class="small stop" id="stopScenario">${r.scenario_key === "open_window" ? "Luk vinduet" : "Stop scenariet"}</button>
+      </div>` : ""}
     <label><input type="checkbox" id="occupied" ${r.occupied ? "checked" : ""}> Værelset er optaget</label>
     <p class="label" style="margin-top:12px">Start et scenarie på dette værelse</p>
     <div class="scenarios">
       ${Object.entries(scenarios.room).map(([key, label]) =>
         `<button class="small" data-scenario="${key}">${esc(label)}</button>`).join("")}
     </div>`;
+  if ($("stopScenario")) {
+    $("stopScenario").onclick = () =>
+      api(`/api/rooms/${encodeURIComponent(r.number)}/scenario/stop`, {}).then(refresh);
+  }
   $("occupied").onchange = (e) =>
     api(`/api/rooms/${encodeURIComponent(r.number)}/occupancy`, { occupied: e.target.checked }).then(refresh);
 }
 
+function renderMail() {
+  const m = state.email;
+  const box = $("mailStatus");
+  if (!m) return;
+  if (!m.configured) {
+    box.className = "mail";
+    box.innerHTML = "<span>Mail er ikke sat op – alarmer bliver kun vist her. Se README.</span>";
+    return;
+  }
+  box.className = "mail " + (m.last_error ? "error" : "on");
+  const info = m.last_error
+    ? `Mailfejl: ${esc(m.last_error)}`
+    : `Alarmer sendes til ${esc(m.recipients.join(", "))} · ${m.sent} sendt`;
+  box.innerHTML = `<span>${info}</span><button class="small" id="btnTestMail">Send testmail</button>`;
+  $("btnTestMail").onclick = async () => {
+    const res = await fetch("/api/email/test", { method: "POST" });
+    const body = await res.json();
+    alertBox(res.ok ? "Testmail sendt." : body.detail);
+    refresh();
+  };
+}
+
+function alertBox(text) {
+  $("dialogTitle").textContent = "Mail";
+  $("testDialog").classList.remove("hidden");
+  $("testSummary").textContent = text;
+  $("testSummary").className = text.startsWith("Testmail sendt") ? "pass" : "fail";
+  $("testOutput").textContent = "";
+}
+
 function renderAlerts() {
+  renderMail();
   const open = state.alerts.filter((a) => !a.acknowledged).length;
   const badge = $("alertCount");
   badge.textContent = open;
@@ -244,6 +284,7 @@ document.addEventListener("click", (e) => {
 });
 
 $("btnTests").onclick = async () => {
+  $("dialogTitle").textContent = "Automatiske tests";
   $("testDialog").classList.remove("hidden");
   $("testSummary").textContent = "Kører tests…";
   $("testSummary").className = "muted";

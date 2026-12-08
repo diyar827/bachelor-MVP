@@ -1,3 +1,8 @@
+import os
+
+# Testene må aldrig sende rigtige mails, heller ikke hvis .env er udfyldt.
+os.environ["ALERT_EMAIL_DISABLED"] = "1"
+
 import pytest
 from fastapi.testclient import TestClient
 

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from app import anomaly, service
+from app.notifier import notifier
 from app.logging_config import get_logger
 from app.schemas import TemperatureInput
 
@@ -42,9 +43,10 @@ SEASONS = {
 }
 ORIENTATION_PEAK_HOUR = {"Øst": 9, "Syd": 13, "Vest": 17, "Nord": None}
 
-# Scenarier, der kan startes på ét værelse: varighed i ticks + beskrivelse
+# Scenarier, der kan startes på ét værelse: varighed i ticks + beskrivelse.
+# Varighed None = varer, indtil det stoppes i dashboardet (fx "Luk vinduet").
 ROOM_SCENARIOS = {
-    "open_window": (12, "Åbent vindue"),
+    "open_window": (None, "Åbent vindue"),
     "sensor_fault": (3, "Sensorfejl"),
     "hvac_failure": (18, "Anlæg virker ikke"),
     "hvac_stuck_on": (18, "Varme sidder fast på fuld"),
@@ -91,7 +93,7 @@ class Room:
     hvac_active_ticks: int = 0
     locked: bool = False     # True = venter på manuel kontrol
     scenario: Optional[str] = None
-    scenario_ticks_left: int = 0
+    scenario_ticks_left: Optional[int] = 0
     history: List[float] = field(default_factory=list)
     setpoint_history: List[float] = field(default_factory=list)
 
@@ -267,7 +269,7 @@ class Hotel:
             room.hvac_active_ticks = 0
 
     def _tick_scenario(self, room: Room) -> None:
-        if room.scenario:
+        if room.scenario and room.scenario_ticks_left is not None:
             room.scenario_ticks_left -= 1
             if room.scenario_ticks_left <= 0:
                 logger.info("SCENARIE slut: værelse %s %s", room.number, room.scenario)
@@ -294,6 +296,7 @@ class Hotel:
         self.next_alert_id += 1
         self.alerts.append(alert)
         logger.warning("ALARM #%d værelse %s: %s", alert.id, room.number, message)
+        notifier.notify_alert(alert, room)  # Mail (hvis sat op i .env)
 
     def acknowledge(self, alert_id: int) -> Alert:
         """Kvittér for en alarm. Er alle værelsets alarmer kvitteret, låses det op."""
@@ -318,6 +321,15 @@ class Hotel:
             room.scenario = scenario
             room.scenario_ticks_left = ROOM_SCENARIOS[scenario][0]
             logger.info("SCENARIE start: værelse %s %s", number, scenario)
+
+    def stop_room_scenario(self, number: str) -> None:
+        """Afslut et scenarie før tid, fx 'luk vinduet'."""
+        with self.lock:
+            room = self.rooms[number]
+            if room.scenario:
+                logger.info("SCENARIE stoppet manuelt: værelse %s %s", number, room.scenario)
+            room.scenario = None
+            room.scenario_ticks_left = 0
 
     def start_weather(self, scenario: str) -> None:
         with self.lock:
@@ -359,6 +371,8 @@ class Hotel:
                 "status": self.status_of(r),
                 "locked": r.locked,
                 "scenario": ROOM_SCENARIOS[r.scenario][1] if r.scenario else None,
+                "scenario_key": r.scenario,
+                "scenario_ticks_left": r.scenario_ticks_left,
                 "history": r.history,
                 "setpoint_history": r.setpoint_history,
             }
