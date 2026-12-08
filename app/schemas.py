@@ -44,6 +44,9 @@ class TemperatureInput(BaseModel):
     hvac_active_minutes: int = Field(
         0, ge=0, le=24 * 60, description="Minutter varme/køling har været aktiv i træk"
     )
+    hvac_mode: Optional[Literal["heat", "cool"]] = Field(
+        None, description="Hvad anlægget aktuelt gør (heat/cool), hvis det er aktivt"
+    )
 
 
 class AnomalyResult(BaseModel):

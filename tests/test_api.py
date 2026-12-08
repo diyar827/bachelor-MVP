@@ -109,3 +109,39 @@ def test_anomaly_endpoint_detects_jump(client):
     ).json()
     assert body["anomaly_detected"] is True
     assert body["suggested_action"] == "manual_review"
+
+
+# --- Dashboard og simulering ----------------------------------------------------
+
+def test_dashboard_page(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Hotel-temperaturstyring" in r.text
+
+
+def test_simulation_endpoints(client):
+    assert client.post("/api/simulation/reset", json={"season": "sommer"}).status_code == 200
+    assert client.post("/api/simulation/step").status_code == 200
+    state = client.get("/api/state").json()
+    assert state["season"] == "sommer"
+    assert len(state["rooms"]) > 0
+    number = state["rooms"][0]["number"]
+    detail = client.get(f"/api/rooms/{number}").json()
+    assert len(detail["history"]) >= 2
+    assert client.get("/api/rooms/9999").status_code == 404
+    assert client.post(f"/api/rooms/{number}/scenario", json={"scenario": "sensor_fault"}).status_code == 200
+    client.post("/api/simulation/step")
+    alerts = client.get("/api/state").json()["alerts"]
+    assert alerts
+    ack = client.post(f"/api/alerts/{alerts[0]['id']}/acknowledge")
+    assert ack.status_code == 200 and ack.json()["acknowledged"] is True
+
+
+def test_simulation_errors(client):
+    assert client.post("/api/rooms/9999/scenario", json={"scenario": "sensor_fault"}).status_code == 404
+    client.post("/api/simulation/reset", json={})
+    number = client.get("/api/state").json()["rooms"][0]["number"]
+    assert client.post(f"/api/rooms/{number}/scenario", json={"scenario": "ufo"}).status_code == 422
+    assert client.post("/api/weather", json={"scenario": "ufo"}).status_code == 422
+    assert client.post("/api/alerts/9999/acknowledge").status_code == 404
+    assert client.post("/api/simulation/reset", json={"season": "efterår"}).status_code == 422

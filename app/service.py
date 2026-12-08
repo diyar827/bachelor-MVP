@@ -16,9 +16,11 @@ from app.simulator import simulate
 logger = get_logger()
 
 
-def recommend(data: TemperatureInput) -> RecommendationResponse:
+def recommend(data: TemperatureInput, log: bool = True) -> RecommendationResponse:
     room = data.room_temperature
-    anomaly_result = anomaly.detect(room, data.recent_room_temperatures, data.hvac_active_minutes)
+    anomaly_result = anomaly.detect(
+        room, data.recent_room_temperatures, data.hvac_active_minutes, data.hvac_mode
+    )
 
     # Sikker handling ved mistanke om sensor-/anlægsfejl: rør ikke ved noget.
     if anomaly_result.suggested_action == "manual_review":
@@ -36,7 +38,8 @@ def recommend(data: TemperatureInput) -> RecommendationResponse:
             simulation=simulate(room, room),
             model_note=MODEL_NOTE,
         )
-        logger.warning("HANDLING manual_review room=%s", room)
+        if log:
+            logger.warning("HANDLING manual_review room=%s", room)
         return response
 
     recommended, confidence = model.recommend(
@@ -69,8 +72,9 @@ def recommend(data: TemperatureInput) -> RecommendationResponse:
         simulation=simulate(room, target_for_simulation),
         model_note=MODEL_NOTE,
     )
-    logger.info(
-        "ANBEFALING room=%s recommended=%s action=%s adjustment=%s confidence=%s",
-        room, recommended, decision.action, decision.adjustment, confidence,
-    )
+    if log:
+        logger.info(
+            "ANBEFALING room=%s recommended=%s action=%s adjustment=%s confidence=%s",
+            room, recommended, decision.action, decision.adjustment, confidence,
+        )
     return response
