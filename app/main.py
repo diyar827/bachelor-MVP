@@ -1,23 +1,65 @@
-"""REST API (FastAPI). Start med: uvicorn app.main:app --reload
+"""REST API og web-dashboard (FastAPI).
 
-Swagger-dokumentation: http://127.0.0.1:8000/docs
+Start:      python3 start.py      (eller: uvicorn app.main:app --reload)
+Dashboard:  http://127.0.0.1:8000
+Swagger:    http://127.0.0.1:8000/docs
 """
 
-from fastapi import FastAPI
+import asyncio
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from app import anomaly, service
+from app.hotel import ROOM_SCENARIOS, SEASONS, WEATHER_SCENARIOS, hotel, load_room_numbers
 from app.logging_config import get_logger
 from app.schemas import AnomalyResult, RecommendationResponse, TemperatureInput
 
 logger = get_logger()
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "static"
+
+
+async def simulation_loop() -> None:
+    """Kører simuleringen i baggrunden, når den er startet fra dashboardet."""
+    while True:
+        if hotel.running:
+            hotel.step()
+            await asyncio.sleep(1 / hotel.speed)
+        else:
+            await asyncio.sleep(0.2)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(simulation_loop())
+    yield
+    task.cancel()
+
 
 app = FastAPI(
-    title="Hotel-temperaturstyring (MVP)",
-    description="Proof of concept: regelbaseret styring, anomalidetektion og en "
-    "simpel ML-prototype. Den fysiske styring er simuleret.",
-    version="0.1.0",
+    title="Hotel-temperaturstyring (prototype)",
+    description="Prototype: regelbaseret styring, anomalidetektion og en simpel "
+    "ML-model på fiktive data. Den fysiske styring er simuleret.",
+    version="0.2.0",
+    lifespan=lifespan,
 )
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+
+@app.get("/", include_in_schema=False)
+def dashboard() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+# --- Oprindelige endpoints ------------------------------------------------------
 
 @app.get("/health")
 def health() -> dict:
@@ -35,5 +77,126 @@ def temperature_recommendation(data: TemperatureInput) -> RecommendationResponse
 def temperature_anomaly(data: TemperatureInput) -> AnomalyResult:
     """Kontrollér om temperaturdata indeholder en anomali."""
     return anomaly.detect(
-        data.room_temperature, data.recent_room_temperatures, data.hvac_active_minutes
+        data.room_temperature, data.recent_room_temperatures,
+        data.hvac_active_minutes, data.hvac_mode,
     )
+
+
+# --- Simulering (bruges af dashboardet) -------------------------------------------
+
+class SimulationSettings(BaseModel):
+    speed: float = Field(2.0, ge=0.5, le=10, description="Ticks pr. sekund (1 tick = 10 min)")
+
+
+class ResetRequest(BaseModel):
+    season: Literal["vinter", "sommer"] = "vinter"
+
+
+class ScenarioRequest(BaseModel):
+    scenario: str
+
+
+class OccupancyRequest(BaseModel):
+    occupied: bool
+
+
+@app.get("/api/state")
+def state() -> dict:
+    """Hele hotellets tilstand: værelser, historik, alarmer og vejr."""
+    return hotel.snapshot()
+
+
+@app.get("/api/scenarios")
+def scenarios() -> dict:
+    return {
+        "room": {k: v[1] for k, v in ROOM_SCENARIOS.items()},
+        "weather": {k: v[2] for k, v in WEATHER_SCENARIOS.items()},
+        "seasons": list(SEASONS),
+    }
+
+
+@app.post("/api/simulation/start")
+def start(settings: SimulationSettings = SimulationSettings()) -> dict:
+    hotel.speed = settings.speed
+    hotel.running = True
+    logger.info("SIMULERING startet (%.1f ticks/s)", hotel.speed)
+    return {"running": True}
+
+
+@app.post("/api/simulation/stop")
+def stop() -> dict:
+    hotel.running = False
+    logger.info("SIMULERING sat på pause")
+    return {"running": False}
+
+
+@app.post("/api/simulation/step")
+def step() -> dict:
+    """Kør ét tick (10 simulerede minutter)."""
+    hotel.step()
+    return {"sim_time": hotel.snapshot()["sim_time"]}
+
+
+@app.post("/api/simulation/reset")
+def reset(request: ResetRequest = ResetRequest()) -> dict:
+    """Start forfra med nye fiktive data. Værelseslisten læses igen fra data/rooms.json."""
+    with hotel.lock:
+        hotel.reset(load_room_numbers(), request.season)
+    return {"rooms": len(hotel.rooms), "season": hotel.season}
+
+
+@app.get("/api/rooms/{number}")
+def room_detail(number: str) -> dict:
+    """Ét værelse med temperaturhistorik for de seneste 12 simulerede timer."""
+    if number not in hotel.rooms:
+        raise HTTPException(404, f"Værelse {number} findes ikke")
+    return hotel.room_detail(number)
+
+
+@app.post("/api/rooms/{number}/scenario")
+def room_scenario(number: str, request: ScenarioRequest) -> dict:
+    if number not in hotel.rooms:
+        raise HTTPException(404, f"Værelse {number} findes ikke")
+    if request.scenario not in ROOM_SCENARIOS:
+        raise HTTPException(422, f"Ukendt scenarie: {request.scenario}")
+    hotel.start_room_scenario(number, request.scenario)
+    return {"room": number, "scenario": request.scenario}
+
+
+@app.post("/api/rooms/{number}/occupancy")
+def room_occupancy(number: str, request: OccupancyRequest) -> dict:
+    if number not in hotel.rooms:
+        raise HTTPException(404, f"Værelse {number} findes ikke")
+    hotel.set_occupied(number, request.occupied)
+    return {"room": number, "occupied": request.occupied}
+
+
+@app.post("/api/weather")
+def weather(request: ScenarioRequest) -> dict:
+    if request.scenario not in WEATHER_SCENARIOS:
+        raise HTTPException(422, f"Ukendt vejr-scenarie: {request.scenario}")
+    hotel.start_weather(request.scenario)
+    return {"weather": request.scenario}
+
+
+@app.post("/api/alerts/{alert_id}/acknowledge")
+def acknowledge(alert_id: int) -> dict:
+    """Kvittér for en alarm. Når alle et værelses alarmer er kvitteret, genoptages styringen."""
+    try:
+        alert = hotel.acknowledge(alert_id)
+    except StopIteration:
+        raise HTTPException(404, f"Alarm {alert_id} findes ikke")
+    return alert.__dict__
+
+
+@app.post("/api/tests/run")
+def run_tests() -> dict:
+    """Kør projektets automatiske tests (pytest) og returnér resultatet."""
+    logger.info("TESTS startet fra dashboardet")
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "tests"],
+        cwd=ROOT, capture_output=True, text=True, timeout=300,
+    )
+    output = proc.stdout + proc.stderr
+    summary = output.strip().splitlines()[-1] if output.strip() else ""
+    return {"passed": proc.returncode == 0, "summary": summary, "output": output[-6000:]}
