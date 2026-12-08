@@ -14,7 +14,7 @@ komforttemperaturen ud fra:
 """
 
 import math
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 from sklearn.linear_model import LinearRegression
@@ -68,7 +68,7 @@ class TemperatureModel:
         forecast: Optional[List[float]],
         hour: int,
         target: float,
-    ) -> tuple[float, float]:
+    ) -> Tuple[float, float]:
         """Returnér (anbefalet temperatur, confidence 0-1)."""
         forecast_mean = sum(forecast) / len(forecast) if forecast else outdoor
         offset = float(self.model.predict([_features(room, outdoor, forecast_mean, hour)])[0])
