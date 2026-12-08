@@ -1,0 +1,111 @@
+"""Tests af API'et: statuskoder, validering og hele flowet."""
+
+from app import config
+from tests.conftest import payload
+
+REC = "/temperature/recommendation"
+ANOM = "/temperature/anomaly"
+
+
+# --- Statuskoder ------------------------------------------------------------
+
+def test_health(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+
+
+def test_docs_available(client):
+    assert client.get("/docs").status_code == 200
+
+
+def test_recommendation_ok(client):
+    assert client.post(REC, json=payload()).status_code == 200
+
+
+def test_anomaly_ok(client):
+    assert client.post(ANOM, json=payload()).status_code == 200
+
+
+# --- Scenarier --------------------------------------------------------------
+
+def test_normal_room(client):
+    body = client.post(REC, json=payload(room_temperature=21.8)).json()
+    assert body["action"] == "maintain"
+    assert body["anomaly_detected"] is False
+    assert body["explanation"]
+
+
+def test_very_hot_room(client):
+    body = client.post(REC, json=payload(room_temperature=30.0)).json()
+    assert body["action"] == "cool"
+    assert body["anomaly_detected"] is True
+    assert body["adjustment"] == -config.MAX_ADJUSTMENT_PER_STEP
+
+
+def test_very_cold_room(client):
+    body = client.post(REC, json=payload(room_temperature=14.0)).json()
+    assert body["action"] == "heat"
+    assert body["anomaly_detected"] is True
+    assert body["adjustment"] == config.MAX_ADJUSTMENT_PER_STEP
+
+
+def test_extreme_measurement_gives_manual_review(client):
+    body = client.post(REC, json=payload(room_temperature=60.0)).json()
+    assert body["action"] == "manual_review"
+    assert body["adjustment"] == 0.0
+
+
+def test_invalid_measurement_rejected(client):
+    assert client.post(REC, json=payload(room_temperature=500)).status_code == 422
+    assert client.post(REC, json=payload(room_temperature="varm")).status_code == 422
+
+
+def test_missing_room_temperature(client):
+    data = payload()
+    del data["room_temperature"]
+    assert client.post(REC, json=data).status_code == 422
+    assert client.post(ANOM, json=data).status_code == 422
+
+
+def test_missing_forecast_is_handled(client):
+    data = payload(room_temperature=25.0)
+    del data["forecast_temperatures"]
+    r = client.post(REC, json=data)
+    assert r.status_code == 200
+    assert "ingen vejrudsigt" in r.json()["explanation"]
+
+
+def test_warmer_weather_ahead(client):
+    body = client.post(
+        REC, json=payload(room_temperature=24.0, outdoor_temperature=20.0,
+                          forecast_temperatures=[25, 27, 29])
+    ).json()
+    assert body["action"] == "cool"
+    assert "stigende" in body["explanation"]
+
+
+def test_colder_weather_ahead(client):
+    body = client.post(
+        REC, json=payload(room_temperature=19.0, outdoor_temperature=10.0,
+                          forecast_temperatures=[5, 4, 2])
+    ).json()
+    assert body["action"] == "heat"
+    assert "faldende" in body["explanation"]
+
+
+def test_adjustments_within_safety_limit(client):
+    for room in [6.0, 15.0, 19.0, 22.0, 25.0, 29.0, 40.0]:
+        body = client.post(REC, json=payload(room_temperature=room)).json()
+        assert abs(body["adjustment"]) <= config.MAX_ADJUSTMENT_PER_STEP
+        steps = body["simulation"]["steps"]
+        for a, b in zip(steps, steps[1:]):
+            assert abs(b - a) <= config.MAX_ADJUSTMENT_PER_STEP + 1e-9
+
+
+def test_anomaly_endpoint_detects_jump(client):
+    body = client.post(
+        ANOM, json=payload(room_temperature=30.0, recent_room_temperatures=[22.0, 22.1])
+    ).json()
+    assert body["anomaly_detected"] is True
+    assert body["suggested_action"] == "manual_review"
