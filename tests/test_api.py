@@ -158,3 +158,20 @@ def test_close_window_and_email_endpoints(client):
     assert status.status_code == 200
     assert status.json()["configured"] is False  # Testene kører altid uden mail
     assert client.post("/api/email/test").status_code == 400
+
+
+def test_decision_tree_via_api(client):
+    body = client.post(REC, json=payload(room_temperature=19.0, window_open=True,
+                                         decision_model="decision_tree")).json()
+    assert body["action"] == "off"
+    assert body["models"]["decision_tree_action"] == "off"
+    assert body["models"]["rules_action"] == "off"
+    assert client.post(REC, json=payload(decision_model="magi")).status_code == 422
+
+
+def test_model_endpoints(client):
+    info = client.get("/api/models").json()
+    assert "vindue_aabent" in info["decision_tree"]["tree_text"]
+    assert client.post("/api/simulation/model", json={"decision_model": "decision_tree"}).status_code == 200
+    assert client.get("/api/state").json()["decision_model"] == "decision_tree"
+    client.post("/api/simulation/model", json={"decision_model": "rules"})
