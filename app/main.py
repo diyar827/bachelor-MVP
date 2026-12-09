@@ -10,7 +10,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -167,6 +167,78 @@ def choose_model(request: ModelRequest) -> dict:
     """Vælg om regler eller beslutningstræ bestemmer handlingerne i simuleringen."""
     hotel.set_decision_model(request.decision_model)
     return {"decision_model": request.decision_model}
+
+
+# --- Agent og vinduer ------------------------------------------------------------
+
+class WindowRequest(BaseModel):
+    open: bool
+
+
+class SensorRequest(BaseModel):
+    fault: bool
+
+
+class AgentSettings(BaseModel):
+    resume_delay_minutes: Optional[int] = Field(
+        None, ge=10, le=240, description="Ventetid efter lukket vindue, før styringen genoptages"
+    )
+    random_windows: Optional[bool] = Field(None, description="Tilfældige vindueshændelser fra gæster")
+
+
+def _room_or_404(number: str):
+    if number not in hotel.rooms:
+        raise HTTPException(404, f"Værelse {number} findes ikke")
+    return hotel.rooms[number]
+
+
+@app.post("/api/agent/start")
+def agent_start() -> dict:
+    """Start agentens automatiske overvågning."""
+    with hotel.lock:
+        hotel.agent.start()
+        return hotel.agent.status()
+
+
+@app.post("/api/agent/stop")
+def agent_stop() -> dict:
+    """Stop agentens overvågning (agentens egne pauser ophæves)."""
+    with hotel.lock:
+        hotel.agent.stop(hotel)
+        return hotel.agent.status()
+
+
+@app.post("/api/agent/settings")
+def agent_settings(settings: AgentSettings) -> dict:
+    with hotel.lock:
+        if settings.resume_delay_minutes is not None:
+            hotel.agent.resume_delay_minutes = settings.resume_delay_minutes
+        if settings.random_windows is not None:
+            hotel.random_windows = settings.random_windows
+        return {**hotel.agent.status(), "random_windows": hotel.random_windows}
+
+
+@app.get("/api/agent/events")
+def agent_events(room: Optional[str] = None, limit: int = 200) -> list:
+    """Agentens hændelseslog (nyeste først), evt. for ét værelse."""
+    with hotel.lock:
+        return hotel.agent.events_for(room, limit=min(limit, 1000))
+
+
+@app.post("/api/rooms/{number}/window")
+def room_window(number: str, request: WindowRequest) -> dict:
+    """Simulér at vinduet åbnes eller lukkes. Agenten reagerer selv i næste skridt."""
+    _room_or_404(number)
+    hotel.set_window(number, request.open)
+    return {"room": number, "window": "open" if request.open else "closed"}
+
+
+@app.post("/api/rooms/{number}/window-sensor")
+def room_window_sensor(number: str, request: SensorRequest) -> dict:
+    """Simulér fejl på vinduessensoren (eller at den repareres)."""
+    _room_or_404(number)
+    hotel.set_window_sensor_fault(number, request.fault)
+    return {"room": number, "sensor_fault": request.fault}
 
 
 @app.get("/api/models")
