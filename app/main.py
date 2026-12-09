@@ -21,6 +21,8 @@ from app import anomaly, service
 from app.hotel import ROOM_SCENARIOS, SEASONS, WEATHER_SCENARIOS, hotel, load_room_numbers
 from app.logging_config import get_logger
 from app.notifier import notifier
+from app.room_settings import RoomSettingsUpdate, limits as settings_limits
+from pydantic import ValidationError
 from app.ml_model import model as regression_model
 from app.tree_model import tree_model
 from app.schemas import AnomalyResult, RecommendationResponse, TemperatureInput
@@ -239,6 +241,52 @@ def room_window_sensor(number: str, request: SensorRequest) -> dict:
     _room_or_404(number)
     hotel.set_window_sensor_fault(number, request.fault)
     return {"room": number, "sensor_fault": request.fault}
+
+
+# --- Systemcenter -----------------------------------------------------------------
+
+FIELD_LABELS = {
+    "desired_setpoint": "Ønsket setpunkt", "heating_setpoint": "Varmesetpunkt",
+    "cooling_setpoint": "Kølesetpunkt", "comfort_min": "Komfort min", "comfort_max": "Komfort max",
+    "standby_heating_setpoint": "Standby varme", "standby_cooling_setpoint": "Standby køl",
+    "hysteresis": "Hysterese", "fan_speed": "Fan speed", "ventilation": "Ventilation",
+}
+
+
+def _danish_errors(exc: ValidationError) -> list:
+    messages = []
+    for err in exc.errors():
+        field = FIELD_LABELS.get(str(err["loc"][0]), str(err["loc"][0])) if err["loc"] else ""
+        msg = err["msg"].replace("Value error, ", "")
+        if err["type"] == "greater_than_equal":
+            msg = f"{field} skal være mindst {err['ctx']['ge']:g} °C."
+        elif err["type"] == "less_than_equal":
+            msg = f"{field} må højst være {err['ctx']['le']:g} °C."
+        elif field and not msg.startswith(field):
+            msg = f"{field}: {msg}"
+        messages.append(msg)
+    return messages
+
+
+@app.get("/api/rooms/{number}/settings")
+def room_settings(number: str) -> dict:
+    """Systemcenterets indstillinger for et værelse plus tilladte grænser og trin."""
+    room = _room_or_404(number)
+    return {"room": number, "settings": room.settings.model_dump(), "limits": settings_limits()}
+
+
+@app.post("/api/rooms/{number}/settings")
+def update_room_settings(number: str, update: RoomSettingsUpdate) -> dict:
+    """Ændr et eller flere felter. Hele kombinationen valideres, før noget gemmes.
+
+    Ændringen påvirker KUN simuleringen – der sendes intet til et rigtigt anlæg.
+    """
+    _room_or_404(number)
+    try:
+        saved = hotel.update_settings(number, update)
+    except ValidationError as exc:
+        raise HTTPException(422, {"message": "Indstillingerne blev ikke gemt.", "errors": _danish_errors(exc)})
+    return {"room": number, "settings": saved.model_dump(), "message": "Indstillinger gemt (simuleret)."}
 
 
 @app.get("/api/models")

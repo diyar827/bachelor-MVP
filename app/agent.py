@@ -153,13 +153,14 @@ class WindowAgent:
             return
 
         # 5) Handl
+        was = {"cool": "A/C'en kølede", "heat": "varmen var tændt"}.get(room.action, "anlægget kørte")
         hotel.pause_hvac(room.number)
         self.actions_taken += 1
         # 6) Verificér
         ok = room.ac_status == "paused"
         # 7) Log
         self._log(hotel, room, "Vindue åbnet",
-                  "Sluk A/C: vinduet er åbent, A/C var tændt, og sensoren er gyldig",
+                  f"A/C sat på pause, fordi vinduet er åbent ({was}, og sensoren er gyldig)",
                   "A/C slukket (verificeret)" if ok else "FEJL: A/C blev ikke slukket",
                   "R1", "action" if ok else "warning")
 

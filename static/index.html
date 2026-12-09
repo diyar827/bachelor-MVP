@@ -6,6 +6,7 @@
   <title>Hotel-temperaturstyring · prototype</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/system-center.css">
 </head>
 <body>
   <header class="topbar">
@@ -137,6 +138,11 @@
     </div>
   </div>
 
+  <!-- Systemcenter: højrekliksmenu og modal (egen fil, adskilt fra dashboardet) -->
+  <div id="scMenu" class="sc-menu hidden" role="menu" aria-label="Værelsesmenu"></div>
+  <div id="scModal" class="sc-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="scTitle"></div>
+
   <script src="/static/app.js"></script>
+  <script src="/static/system-center.js"></script>
 </body>
 </html>

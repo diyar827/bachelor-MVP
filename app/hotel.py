@@ -28,6 +28,10 @@ from typing import Dict, List, Optional
 from app import anomaly, service
 from app.agent import WindowAgent
 from app.notifier import notifier
+from app.room_settings import (
+    FAN_LABELS, FAN_RATE, RoomSettings, RoomSettingsUpdate, apply_settings, climate_mode,
+    effective_fan, ventilation_on,
+)
 from app.logging_config import get_logger
 from app.schemas import TemperatureInput
 
@@ -38,6 +42,8 @@ TICK_MINUTES = 10
 HVAC_RATE = 0.4          # Maks. °C anlægget kan flytte temperaturen pr. tick
 KWH_PER_DEGREE = 0.3     # Simuleret energiforbrug: kWh pr. °C anlægget flytter
 WINDOW_LOSS = 0.08       # Varmetab gennem et åbent vindue pr. tick
+VENTILATION_LOSS = 0.004 # Ekstra luftskifte, når ventilationen kører
+VENTILATION_KWH = 0.02   # Simuleret energi til ventilation pr. tick
 # Tilfældige vindueshændelser (pr. tick pr. værelse)
 P_WINDOW_OPEN = 0.0006   # Gæst åbner vinduet (kun optagne værelser, kl. 7-22)
 P_WINDOW_CLOSE = 0.12    # Et åbent vindue lukkes igen (i snit efter ca. 1½ time)
@@ -109,6 +115,9 @@ class Room:
     window_sensor_fault: bool = False  # Simuleret fejl: sensoren melder ingen gyldig værdi
     agent_state: str = "normal"        # normal, paused_window_open eller waiting_to_resume
     agent_last: Optional[dict] = None  # Agentens seneste hændelse for dette værelse
+    settings: Optional[RoomSettings] = None  # Systemcenterets indstillinger
+    climate_mode: str = "standby"      # heating, cooling, standby eller off
+    fan: str = "low"                   # Fan-trin i brug lige nu
 
     @property
     def window_sensor(self) -> Optional[str]:
@@ -151,6 +160,7 @@ class Room:
             recommended=target,
             history=[start],
             setpoint_history=[target],
+            settings=RoomSettings.defaults_for(target),
         )
 
 
@@ -235,28 +245,37 @@ class Hotel:
         loss = room.insulation * (outdoor - room.true_temp)
         if room.window_open:
             loss = WINDOW_LOSS * (outdoor - room.true_temp)
+        # Ventilationen sættes også på pause ved manuel kontrol eller agent-pause
+        vent_on = ventilation_on(room.settings, room.occupied) and not (room.locked or room.agent_paused)
+        if vent_on:
+            loss += VENTILATION_LOSS * (outdoor - room.true_temp)
+            room.energy_kwh += VENTILATION_KWH
         passive = loss + self.sun_gain(room)
 
         gap = room.recommended - room.true_temp
+        room.fan = effective_fan(room.settings, gap)
+        rate = FAN_RATE[room.fan]
         if room.locked:
             hvac = 0.0  # Sikker tilstand: anlægget er slukket
         elif room.agent_paused:
             hvac = 0.0  # Agenten har sat A/C på pause (vindue åbent)
         elif room.action == "heat":
-            hvac = max(0.0, min(HVAC_RATE, gap + 0.2))
+            hvac = max(0.0, min(rate, gap + 0.2))
         elif room.action == "cool":
-            hvac = min(0.0, max(-HVAC_RATE, gap - 0.2))
+            hvac = min(0.0, max(-rate, gap - 0.2))
         elif room.action == "off":
             hvac = 0.0  # Slukket for at spare energi
         else:
             # maintain: hold temperaturen og glid langsomt mod anbefalingen
-            hvac = max(-HVAC_RATE, min(HVAC_RATE, -passive + 0.3 * gap))
+            hvac = max(-rate, min(rate, -passive + 0.3 * gap))
 
         if room.scenario == "hvac_failure":
             hvac = 0.0
         elif room.scenario == "hvac_stuck_on":
             hvac = HVAC_RATE
 
+        if room.locked or room.agent_paused or room.action in ("off", "manual_review"):
+            room.fan = "off"  # Ventilatoren står stille, når anlægget er slukket
         room.true_temp = round(room.true_temp + passive + hvac, 2)
         room.energy_kwh += abs(hvac) * KWH_PER_DEGREE
 
@@ -301,12 +320,14 @@ class Hotel:
             hvac_active_minutes=room.hvac_active_ticks * TICK_MINUTES,
             hvac_mode=hvac_mode,
             decision_model=self.decision_model,
+            tolerance=room.settings.hysteresis,
         )
 
     def _decide(self, room: Room, outdoor: float, forecast: List[float]) -> None:
         if room.locked:
             # Anlægget er slukket. Vi overvåger stadig og alarmerer, men regulerer ikke.
             room.action, room.adjustment = "manual_review", 0.0
+            room.climate_mode = "off"
             room.explanation = (
                 "Værelset afventer manuel kontrol. Anlægget er slukket, indtil en medarbejder "
                 "har kvitteret for alarmen."
@@ -332,6 +353,25 @@ class Hotel:
             if result.alerts:
                 explanation += " " + " ".join(result.alerts)
 
+        recommended = result.recommended_temperature
+        adjustment = result.adjustment if action == result.action else 0.0
+        if not room.agent_paused and action != "manual_review":
+            # Systemcenterets indstillinger (standby, faste grænser, varme/køl fra)
+            climate = apply_settings(
+                room.settings, room.reading, room.occupied, action, recommended, room.action
+            )
+            if climate.action != action:
+                adjustment = 0.0
+                if climate.action in ("heat", "cool"):
+                    adjustment = round(max(-2.0, min(2.0, climate.recommended - room.reading)), 1)
+            action, recommended = climate.action, climate.recommended
+            if climate.note:
+                explanation = climate.note + " " + explanation
+        room.climate_mode = (
+            "off" if room.agent_paused or action == "manual_review"
+            else climate_mode(action, room.settings, room.occupied)
+        )
+
         if action != room.action:
             logger.info(
                 "HANDLING værelse %s: %s -> %s (%.1f °C)",
@@ -345,8 +385,8 @@ class Hotel:
             room.hvac_active_ticks = 0
 
         room.action = action
-        room.adjustment = result.adjustment if action == result.action else 0.0
-        room.recommended = result.recommended_temperature
+        room.adjustment = adjustment
+        room.recommended = recommended
         room.confidence = result.confidence
         room.explanation = explanation
         room.anomaly_types = result.anomaly_types
@@ -436,6 +476,7 @@ class Hotel:
             room = self.rooms[number]
             room.agent_state = "paused_window_open"
             room.action, room.adjustment, room.hvac_active_ticks = "off", 0.0, 0
+            room.climate_mode = "off"
 
     def resume_hvac(self, number: str) -> None:
         """Simuleret kommando: giv temperaturstyringen kontrollen tilbage."""
@@ -449,6 +490,51 @@ class Hotel:
         """Hent en frisk temperaturanbefaling for et værelse (uden at ændre noget)."""
         with self.lock:
             return service.recommend(self.temperature_input(self.rooms[number]), log=False)
+
+    # --- Systemcenter: indstillinger ----------------------------------------------------
+
+    def update_settings(self, number: str, update: RoomSettingsUpdate) -> RoomSettings:
+        """Validér og gem nye indstillinger. Ændrer kun simuleringen. Rejser ValueError ved fejl."""
+        with self.lock:
+            room = self.rooms[number]
+            new = update.merged(room.settings)  # Validerer hele kombinationen
+            changed = {
+                k: v for k, v in new.model_dump().items() if room.settings.model_dump()[k] != v
+            }
+            room.settings = new
+            room.target = new.desired_setpoint
+            logger.info("SYSTEMCENTER værelse %s: %s", number, changed or "ingen ændringer")
+            return new
+
+    def device_status(self, room: Room) -> dict:
+        """Status for varme, A/C (køling) og ventilation, som systemcenteret viser dem."""
+        def unit(enabled: bool, running: bool, running_text: str) -> str:
+            if room.locked:
+                return "Spærret (manuel kontrol)"
+            if room.agent_paused:
+                return "Pause (agent)"
+            if not enabled:
+                return "Slået fra"
+            return running_text if running else "Klar"
+
+        vent = ventilation_on(room.settings, room.occupied)
+        mode = room.settings.ventilation
+        paused = room.locked or room.agent_paused
+        return {
+            "heating": unit(room.settings.heating_enabled, room.action == "heat", "Varmer"),
+            "cooling": unit(room.settings.cooling_enabled, room.action == "cool", "Køler"),
+            "ventilation": "Pause" if paused and vent else
+            ("Kører" if vent else "Slukket") + (" (auto)" if mode == "auto" else ""),
+            "fan": FAN_LABELS[room.fan] + (" (auto)" if room.settings.fan_speed == "auto" else ""),
+        }
+
+    def comfort_status(self, room: Room) -> str:
+        s = room.settings
+        if room.reading < s.comfort_min:
+            return "under"
+        if room.reading > s.comfort_max:
+            return "over"
+        return "inside"
 
     # --- Vinduer --------------------------------------------------------------------
 
@@ -515,6 +601,13 @@ class Hotel:
                 "scenario_ticks_left": r.scenario_ticks_left,
                 "window": r.window_sensor or "fault",
                 "ac": r.ac_status,
+                "climate_mode": r.climate_mode,
+                "devices": self.device_status(r),
+                "comfort": self.comfort_status(r),
+                "settings": r.settings.model_dump(),
+                "active_alerts": [
+                    a.__dict__ for a in reversed(self.alerts) if a.room == r.number and not a.acknowledged
+                ],
                 "agent_state": r.agent_state,
                 "agent_last": r.agent_last,
                 "agent_events": self.agent.events_for(r.number, limit=10),
@@ -556,6 +649,7 @@ class Hotel:
                         "scenario": ROOM_SCENARIOS[r.scenario][1] if r.scenario else None,
                         "window": r.window_sensor or "fault",
                         "ac": r.ac_status,
+                        "climate_mode": r.climate_mode,
                         "agent_state": r.agent_state,
                         "agent_touched": r.agent_last is not None,
                     }
