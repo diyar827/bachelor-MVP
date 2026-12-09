@@ -11,7 +11,7 @@
 body.sc-open { overflow: hidden; }
 .sc-overlay { position: fixed; inset: 0; z-index: 50; background: rgba(20, 24, 33, .45);
   display: flex; align-items: center; justify-content: center; padding: 16px; }
-.sc-box { background: #fff; border-radius: 14px; width: min(920px, 100%); max-height: 94vh;
+.sc-box { background: #fff; border-radius: 14px; width: min(1180px, 100%); max-height: 94vh;
   display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
 .sc-head { display: flex; justify-content: space-between; gap: 12px; padding: 16px 20px 8px; }
 .sc-head h2 { font-size: 18px; }
@@ -111,3 +111,84 @@ body.sc-open { overflow: hidden; }
   .sc-two { grid-template-columns: 1fr; }
   .sc-big { border-right: 0; width: 100%; }
 }
+
+/* --- Værelsesskema (Status-fanen) ------------------------------------------------ */
+.sc-panel { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 0;
+  border: 1px solid #c9ced8; border-radius: 10px; overflow: hidden; margin-bottom: 14px; background: #fff; }
+.sc-schematic-wrap { overflow-x: auto; background: linear-gradient(#dfe4ec, #f4f6f9 30%, #eef1f5 80%, #e3e7ee); }
+.sc-schematic { display: block; width: 100%; min-width: 520px; height: auto; }
+.sc-schematic text { font-size: 13px; fill: #1d2433; font-weight: 600; }
+.sc-schematic text.small { font-size: 11.5px; }
+.sc-schematic text.u { text-decoration: underline; }
+.sc-schematic .room-bg { fill: transparent; }
+.sc-schematic .duct { fill: none; stroke: #b9bec8; stroke-width: 9; stroke-linecap: round; }
+.sc-schematic .duct.thin { stroke-width: 7; }
+.sc-schematic .arrow { fill: #9aa0ab; }
+.sc-schematic .damper rect { stroke: #8d939e; stroke-width: 1; }
+.sc-schematic .damper.open rect { fill: #5fbf6a; }
+.sc-schematic .damper.closed rect { fill: #c4c8cf; }
+.sc-schematic .damper line { stroke: #f4f6f9; stroke-width: 3; }
+.sc-schematic .damper circle { fill: #1d2433; }
+.sc-schematic .unit { fill: #b3b8c1; stroke: #7d838e; stroke-width: 3; }
+.sc-schematic .fan { fill: #c4c8cf; stroke: #6b7385; stroke-width: 2; }
+.sc-schematic .fan.on { fill: #5fbf6a; }
+.sc-schematic .fan-tri { fill: none; stroke: #f4f6f9; stroke-width: 2.5; }
+.sc-schematic .coil { fill: #eceef2; stroke: #6b7385; }
+.sc-schematic text.coil-t { font-size: 16px; }
+.sc-schematic .valve .pipe { stroke-width: 2; }
+.sc-schematic .valve.cool .pipe { stroke: var(--cool); }
+.sc-schematic .valve.heat .pipe { stroke: var(--heat); }
+.sc-schematic .valve polygon { fill: #d7dae0; stroke: #6b7385; }
+.sc-schematic .valve .m { fill: #eceef2; stroke: #6b7385; }
+.sc-schematic text.mt { font-size: 9px; }
+.sc-schematic text.pct { font-size: 15px; }
+.sc-schematic text.magenta { fill: #d12fd1; }
+.sc-schematic text.blue { fill: #1f3fd1; }
+.sc-schematic .thermostat { fill: #ece8df; stroke: #a8a294; }
+.sc-schematic .window .frame { fill: #e9ecf1; stroke: #6b7385; stroke-width: 3; }
+.sc-schematic .window .pane { fill: #a9c4f2; stroke: #6b7385; }
+.sc-schematic .window .sash { stroke: #6b7385; stroke-width: 3; }
+.sc-schematic .window.open .frame { fill: #3b4458; }
+.sc-schematic .window.fault .frame { stroke: var(--crit); stroke-dasharray: 6 4; }
+.sc-schematic .bath-box { fill: rgba(255,255,255,.35); stroke: #8d939e; stroke-width: 3; }
+.sc-schematic .bath-wall { fill: #e9ecf1; stroke: #8d939e; stroke-width: 2; }
+.sc-schematic .radiator rect { fill: #f6f7f9; stroke: #8d939e; }
+.sc-schematic .radiator.on rect { fill: #f7c9b0; stroke: var(--heat); }
+.sc-charts { border-left: 1px solid #c9ced8; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.sc-mode { margin: 0; }
+.sc-mode figcaption { font-weight: 700; font-style: italic; text-decoration: underline; font-size: 13px; }
+.sc-mode svg { display: block; width: 100%; height: auto; }
+.sc-mode text { font-size: 12px; font-weight: 600; fill: #1d2433; }
+.sc-mode .mode-h { font-style: italic; text-decoration: underline; }
+.sc-mode .mode-v { fill: #d12fd1; font-size: 13px; }
+.sc-mode .lbl-h, .sc-mode .lbl-c { font-style: italic; }
+.sc-mode .cl { stroke-width: 2; opacity: .45; }
+.sc-mode .cl.active { stroke-width: 3; opacity: 1; }
+.sc-mode .cl.heat { stroke: #e0322f; }
+.sc-mode .cl.cool { stroke: #1f3fd1; }
+.sc-mode .base { stroke: #1d2433; stroke-width: 2.5; }
+.sc-mode .sp { stroke: #1d2433; stroke-dasharray: 2 3; }
+.sc-mode .dot { stroke: #1d2433; stroke-dasharray: 2 3; }
+.sc-mode .arr { stroke: #1d2433; stroke-width: 1.2; }
+.sc-mode .arr-t { font-style: italic; fill: #6b7385; }
+.sc-mode .arr-t.active { fill: #1d2433; }
+.sc-mode .val { fill: #1f3fd1; font-size: 12.5px; }
+.sc-mode .now { fill: #1d2433; }
+.sc-mode .now-t { font-size: 11px; }
+.sc-bar { grid-column: 1 / -1; display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; border-top: 1px solid #c9ced8; background: #d3d6dc; }
+.sc-bar > div { padding: 6px 12px; border-left: 1px solid #b7bcc5; text-align: center; display: flex; flex-direction: column; }
+.sc-bar > div:first-child { border-left: 0; text-align: left; }
+.sc-bar span { font-size: 12px; font-weight: 700; font-style: italic; text-decoration: underline; }
+.sc-bar strong { font-size: 15px; }
+@media (max-width: 900px) {
+  .sc-panel { grid-template-columns: 1fr; }
+  .sc-charts { border-left: 0; border-top: 1px solid #c9ced8; display: grid; grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 640px) {
+  .sc-charts { grid-template-columns: 1fr; }
+  .sc-bar { grid-template-columns: 1fr 1fr; }
+  .sc-bar > div:nth-child(3) { border-left: 0; }
+}
+.sc-head, .sc-strip, .sc-tabs, .sc-foot { flex-shrink: 0; }
+.sc-body { min-height: 0; }
+.sc-scale { max-width: 760px; margin-left: auto; margin-right: auto; }

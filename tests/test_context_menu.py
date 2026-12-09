@@ -25,6 +25,9 @@ def test_context_menu_is_wired_up_statically():
     assert 'id="scModal"' in html and 'role="dialog"' in html
     # systemcenteret skal indlæses efter dashboardet og holdes i sin egen fil
     assert html.index("/static/app.js") < html.index("/static/system-center.js")
+    # Værelsesskemaet på Status-fanen
+    for name in ["function schematic", "function modeChart", "Booking status", "Værelse status"]:
+        assert name in js
 
 
 def _free_port() -> int:
@@ -107,4 +110,18 @@ def test_keyboard_opens_system_center(page):
     page.keyboard.press("s")
     page.wait_for_selector("#scModal:not(.hidden) #scTitle")
     assert "Værelse 102" in page.inner_text("#scTitle")
+    page.keyboard.press("Escape")
+
+
+def test_status_tab_shows_room_schematic(page):
+    page.click("#floors [data-room='101']", button="right")
+    page.click("#scMenu [data-sc-action='open']")
+    page.wait_for_selector("#scModal:not(.hidden) .sc-schematic")
+    text = page.inner_text("#scModal .sc-panel")
+    for label in ["Rum nr.", "Booking status", "Værelse status", "Temperaturregulering værelse",
+                  "Temperaturregulering badeværelse"]:
+        assert label in text
+    svg = page.inner_html("#scModal .sc-schematic")
+    for label in ["Indblæsning", "Ventilator trin", "Setpunktsstiller", "Badeværelse", "Gulvvarme", "Vindue"]:
+        assert label in svg
     page.keyboard.press("Escape")

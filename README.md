@@ -62,7 +62,7 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 
 ## Systemcenter for hvert værelse
 
-![Systemcenteret for et værelse: status, temperaturskala og indstillinger](docs/system-center.png)
+![Systemcenteret for et værelse: værelsesskema med ventilation, ventiler, vindue, badeværelse og klimamode-grafer](docs/system-center.png)
 
 Systemcenteret samler alt om ét værelse og lader dig ændre værelsets indstillinger.
 **Alt er simuleret:** ændringer påvirker kun simuleringens tilstand, og der er ingen
@@ -80,11 +80,29 @@ forbindelse til et rigtigt A/C- eller CTS-anlæg.
 
 | Fane | Indhold |
 |---|---|
-| **Status** | Nummer, etage, booking, aktuel temperatur, beregnet og ønsket setpoint, klimatilstand (opvarmning, køling, standby, slukket), vindue (åbent, lukket, sensorfejl), status for varme, A/C og ventilation og agentens seneste handling med tid og forklaring. Knapper til at simulere vindue og sensorfejl. |
-| **Temperatur og klima** | Varme til/fra og varme-setpoint, køling/A/C til/fra og køle-setpoint, ønsket temperatur og temperaturskalaen. |
+| **Status** | Et **værelsesskema** (se nedenfor), status for varme, A/C og ventilation, beregnet og ønsket setpunkt og agentens seneste handling med tid og forklaring. Knapper til at simulere vindue og sensorfejl. |
+| **Temperatur og klima** | Varme til/fra og varme-setpoint, køling/A/C til/fra og køle-setpoint, ønsket temperatur, hysterese, setpunktsstiller og temperaturskalaen. |
 | **Ventilation og fan** | Fan speed (auto, lav, mellem, høj) og ventilation (auto, til, fra). |
-| **Komfort og standby** | Komfortområde (min/maks), standby til/fra, standby-temperaturer og hysterese. |
+| **Komfort og standby** | Komfortområde (min/maks), standby til/fra, standby-temperaturer og badeværelset (gulvvarme til/fra, setpunkt, standby-setpunkt og hysterese). |
 | **Alarmer og hændelseslog** | Aktive alarmer (med Kvittér) og agentens hændelseslog for værelset. |
+
+### Værelsesskemaet (Status-fanen)
+
+Skemaet er inspireret af et CTS-billede, men alle tal kommer fra simuleringen:
+
+- **Indblæsning og udsugning** med spjæld (Åben/Lukket). Spjældene er åbne, når ventilationen kører.
+- **Ventilator** med trin (0–3), procent og om den står på Auto eller Manuel.
+- **Køle- og varmeventil** i procent. Jo mere anlægget køler eller varmer, jo mere åbner ventilen.
+- **Værelset:** setpunktsstiller (gæstens justering i K), kalkuleret setpunkt, aktuel temperatur
+  og hvor meget setpunktsstilleren må justere (±K).
+- **Vinduet:** lukket, åbent eller sensorfejl.
+- **Badeværelset:** eget kalkuleret setpunkt, aktuel temperatur, hysterese og gulvvarme
+  (Indkoblet/Udkoblet).
+- **Klimamode-grafer** for værelset og badeværelset. Røde linjer er varmegrænser, blå linjer
+  kølegrænser. De inderste linjer er komfort, de yderste standby, og de linjer, der bruges lige nu,
+  er fremhævet. Den stiplede linje er det kalkulerede setpunkt, og "Nu" er den aktuelle temperatur.
+- **Bundlinjen** viser rum nr., booking status og værelsesstatus (Komfort, Standby,
+  Pause eller Manuel kontrol).
 
 Skalaen viser standby-området, varmegrænsen, komfortområdet, kølegrænsen, hysteresen og den
 aktuelle temperatur ("Nu"). Den opdateres, mens du ændrer værdierne. Tryk **Gem ændringer** for at
@@ -100,16 +118,24 @@ Alle værdier valideres på serveren, før de gemmes. Grænserne står i `app/co
 | Ønsket temperatur, varme- og køle-setpoint, komfort min/maks | 16–28 °C | 0,5 °C |
 | Standby varme | 12–20 °C | 0,5 °C |
 | Standby køling | 24–32 °C | 0,5 °C |
-| Hysterese | 0,2–3 °C | 0,1 °C |
+| Hysterese (værelse og badeværelse) | 0,2–3 °C | 0,1 °C |
+| Setpunktsstiller | ± det tilladte område, højst ±5 K | 0,5 K |
+| Setpunktsstillerens område | 0–5 K | 0,5 K |
+| Badeværelse setpunkt | 18–28 °C | 0,5 °C |
+| Badeværelse standby | 14–24 °C | 0,5 °C |
 
 Desuden skal komfort min være under komfort maks, den ønskede temperatur ligge i komfortområdet,
 varme-setpointet ligge på eller under komfort min og køle-setpointet på eller over komfort maks.
 Der skal være mindst 1 °C mellem varme og køling, og standby-grænserne skal ligge uden for dem.
-Ugyldige værdier giver en dansk fejlbesked, og intet gemmes.
+Badeværelsets standby-setpunkt skal være lavere end dets setpunkt, og setpunktsstilleren må ikke
+gå ud over det tilladte område. Ugyldige værdier giver en dansk fejlbesked, og intet gemmes.
 
 ### Sådan bruger simuleringen indstillingerne
 
 - ML-anbefalingen holdes inden for komfortområdet. Hysteresen bruges som tolerance.
+- Setpunktsstilleren lægges oven i, men aldrig forbi varme- og kølesetpunktet.
+- Gulvvarmen i badeværelset tænder under setpunkt − hysterese/2 og slukker over
+  setpunkt + hysterese/2. Badeværelset påvirkes også af værelsets temperatur.
 - Kommer temperaturen under varme-setpoint minus hysterese, varmes der. Over køle-setpoint plus
   hysterese køles der.
 - Et **ledigt** værelse med standby slået til holdes kun mellem standby-temperaturerne.
@@ -348,7 +374,8 @@ scenarier, alarmer, kvittering og værelseslisten. `tests/test_agent.py` tester 
 A/C slukkes ved åbent vindue, ingen unødig handling, genoptagelse efter forsinkelse, hysterese,
 manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/stop.
 `tests/test_system_center.py` tester validering af indstillingerne, visning af værelsets tilstand,
-API'et og agentens reaktion, når vinduet åbnes under køling. `tests/test_context_menu.py` tjekker
+API'et, agentens reaktion, når vinduet åbnes under køling, værelsesskemaet (ventiler, spjæld,
+badeværelse og gulvvarme) og at et roligt døgn ikke giver falske alarmer. `tests/test_context_menu.py` tjekker
 højrekliksmenuen og åbner systemcenteret i en rigtig browser (springes over, hvis Playwright og
 Chrome/Chromium ikke er installeret).
 
