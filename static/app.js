@@ -7,7 +7,15 @@ const ACTION_LABEL = {
   off: "Slukket",
   manual_review: "Manuel kontrol",
 };
+const WINDOW_LABEL = { open: "Åbent", closed: "Lukket", fault: "Sensorfejl" };
+const AC_LABEL = { on: "Tændt", off: "Slukket", paused: "Pause (agent)" };
+const AGENT_STATE_LABEL = {
+  normal: "Overvåger",
+  paused_window_open: "A/C på pause – vindue åbent",
+  waiting_to_resume: "Venter på at genoptage",
+};
 const ANOMALY_LABEL = {
+  window_sensor_fault: "Vinduessensor fejl",
   very_cold: "Meget koldt",
   very_hot: "Meget varmt",
   sensor_out_of_range: "Urealistisk måling",
@@ -92,7 +100,9 @@ function renderSummary() {
     ["Gns. temperatur", fmt(avg)],
     ["Varmer", count((r) => r.action === "heat")],
     ["Køler", count((r) => r.action === "cool")],
-    ["Slukket", count((r) => r.action === "off")],
+    ["Slukket", count((r) => r.ac === "off")],
+    ["Åbne vinduer", count((r) => r.window === "open")],
+    ["Pause (agent)", count((r) => r.ac === "paused")],
     ["Energi (simuleret)", `${state.energy_kwh.toFixed(0)} kWh`],
     ["Manuel kontrol", count((r) => r.locked)],
     ["Åbne alarmer", openAlerts],
@@ -112,13 +122,21 @@ function isActive(r) {
   return r.status !== "ok" || r.action !== "maintain" || r.scenario;
 }
 
+const VIEW_FILTERS = {
+  all: () => true,
+  window: (r) => r.window !== "closed",
+  alarm: (r) => r.status === "warning" || r.status === "critical",
+  agent: (r) => r.agent_state !== "normal" || r.agent_touched,
+  active: isActive,
+};
+
 function renderRooms() {
   const floorChoice = $("floorFilter").value;
-  const onlyProblems = $("onlyProblems").checked;
+  const view = VIEW_FILTERS[$("viewFilter").value] || VIEW_FILTERS.all;
   const floors = {};
   state.rooms
     .filter((r) => floorChoice === "all" || String(r.floor) === floorChoice)
-    .filter((r) => !onlyProblems || isActive(r))
+    .filter(view)
     .forEach((r) => (floors[r.floor] = floors[r.floor] || []).push(r));
   const keys = Object.keys(floors).sort((a, b) => a - b);
   if (!keys.length) {
@@ -134,8 +152,9 @@ function renderRooms() {
       <div class="grid">
         ${rooms.map((r) => `
           <div class="room ${r.status} ${r.occupied ? "" : "vacant"} ${r.number === selected ? "selected" : ""}"
-               data-room="${esc(r.number)}" title="${esc(r.number)}: ${ACTION_LABEL[r.action]}${r.scenario ? " · " + esc(r.scenario) : ""}">
+               data-room="${esc(r.number)}" title="${esc(r.number)}: ${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.scenario ? " · " + esc(r.scenario) : ""}">
             ${r.action !== "maintain" ? `<i class="act ${r.action}"></i>` : ""}
+            ${r.window !== "closed" ? `<i class="win ${r.window}"></i>` : ""}
             <span class="num">${esc(r.number)}</span>
             <span class="temp">${r.temperature.toFixed(1)}°</span>
           </div>`).join("")}
@@ -172,6 +191,67 @@ function renderModels(r) {
     </div>`;
 }
 
+function agentEventHtml(e, withRoom = true) {
+  return `
+    <div class="log-item ${esc(e.level)}">
+      <div class="row">
+        <span class="what">${withRoom ? `<span data-room="${esc(e.room)}" style="cursor:pointer">Værelse ${esc(e.room)}</span> · ` : ""}${esc(e.event)}</span>
+        <span class="rule" title="Regel">${esc(e.rule)}</span>
+      </div>
+      <p><b>Beslutning:</b> ${esc(e.decision)}</p>
+      <p><b>Resultat:</b> ${esc(e.result)}</p>
+      <span class="label">${esc(e.time)}</span>
+    </div>`;
+}
+
+function renderAgentSection(r) {
+  const waiting = r.agent_state === "waiting_to_resume";
+  const last = r.agent_last;
+  return `
+    <div class="status-grid">
+      <div class="status-box ${r.window}"><span class="label">Vindue</span><strong>${WINDOW_LABEL[r.window]}</strong></div>
+      <div class="status-box ${r.ac}"><span class="label">A/C</span><strong>${AC_LABEL[r.ac]}</strong></div>
+      <div class="status-box ${waiting ? "waiting" : r.agent_state === "normal" ? "" : "paused"}">
+        <span class="label">Agent</span><strong>${AGENT_STATE_LABEL[r.agent_state]}</strong></div>
+    </div>
+    ${last ? `
+      <div class="agent-last ${esc(last.level)}">
+        <p><span class="rule">${esc(last.rule)}</span> <b>${esc(last.event)}</b> · ${esc(last.time)}</p>
+        <p>${esc(last.decision)}</p>
+        <p class="muted">→ ${esc(last.result)}</p>
+      </div>` : `<p class="label">Agenten har ikke handlet på dette værelse endnu.</p>`}
+    ${r.agent_events && r.agent_events.length > 1 ? `
+      <details><summary class="label">Tidligere hændelser for værelset (${r.agent_events.length - 1})</summary>
+        <div class="log">${r.agent_events.slice(1).map((e) => agentEventHtml(e, false)).join("")}</div>
+      </details>` : ""}
+    <div class="btn-row">
+      <button class="small ${r.window === "open" ? "stop" : ""}" id="btnWindow">${r.window === "open" ? "Luk vinduet" : "Åbn vinduet"}</button>
+      <button class="small" id="btnSensor">${r.window === "fault" ? "Reparér vinduessensor" : "Simulér sensorfejl (vindue)"}</button>
+    </div>`;
+}
+
+function renderAgent() {
+  const a = state.agent;
+  const banner = $("agentBanner");
+  const btn = $("btnAgent");
+  btn.textContent = a.enabled ? "● Agent kører" : "○ Agent stoppet";
+  btn.className = a.enabled ? "agent-on" : "agent-off";
+  if (document.activeElement !== $("agentDelay")) $("agentDelay").value = String(a.resume_delay_minutes);
+  $("randomWindows").checked = state.random_windows;
+  const latest = a.events.find((e) => e.level === "action") || a.events[0];
+  banner.className = "agent-banner" + (a.enabled ? "" : " off");
+  banner.innerHTML = a.enabled
+    ? `<span><b>Agent aktiv</b> · overvåger ${state.rooms.length} vinduessensorer · ${a.actions_taken} handlinger</span>
+       ${latest ? `<span class="latest">Seneste: ${esc(latest.time)} værelse ${esc(latest.room)} – ${esc(latest.event)}: ${esc(latest.decision)}</span>` : ""}`
+    : "<span>Agenten er stoppet. Vinduer overvåges ikke, og A/C bliver ikke slukket automatisk.</span>";
+  const count = $("agentCount");
+  count.textContent = a.actions_taken;
+  count.classList.toggle("zero", a.actions_taken === 0);
+  $("agentLog").innerHTML = a.events.length
+    ? `<div class="log">${a.events.map((e) => agentEventHtml(e)).join("")}</div>`
+    : '<p class="muted">Ingen hændelser endnu. Åbn et vindue på et værelse, eller slå tilfældige vinduer til.</p>';
+}
+
 function renderDetail() {
   const r = detail;
   if (!r) return;
@@ -187,7 +267,8 @@ function renderDetail() {
       <span><i style="background:#9aa3b5"></i>Anbefalet</span>
       <span><i style="background:#2e9d6a"></i>Komfort</span>
     </div>
-    <p class="label">Etage ${esc(r.floor)} · vinduer mod ${esc(r.orientation)} · vindue ${r.window_open ? "<b>åbent</b>" : "lukket"} · energi ${r.energy_kwh.toFixed(1)} kWh</p>
+    <p class="label">Etage ${esc(r.floor)} · vinduer mod ${esc(r.orientation)} · energi ${r.energy_kwh.toFixed(1)} kWh</p>
+    ${renderAgentSection(r)}
     <div class="detail-grid">
       <div><span class="label">Målt temperatur</span><strong>${fmt(r.temperature)}</strong></div>
       <div><span class="label">Anbefalet</span><strong>${fmt(r.recommended)}</strong></div>
@@ -201,7 +282,7 @@ function renderDetail() {
     ${r.scenario ? `
       <div class="scenario-active">
         <span>Scenarie i gang: <b>${esc(r.scenario)}</b></span>
-        <button class="small stop" id="stopScenario">${r.scenario_key === "open_window" ? "Luk vinduet" : "Stop scenariet"}</button>
+        <button class="small stop" id="stopScenario">Stop scenariet</button>
       </div>` : ""}
     <label><input type="checkbox" id="occupied" ${r.occupied ? "checked" : ""}> Værelset er optaget</label>
     <p class="label" style="margin-top:12px">Start et scenarie på dette værelse</p>
@@ -213,6 +294,9 @@ function renderDetail() {
     $("stopScenario").onclick = () =>
       api(`/api/rooms/${encodeURIComponent(r.number)}/scenario/stop`, {}).then(refresh);
   }
+  const roomPath = `/api/rooms/${encodeURIComponent(r.number)}`;
+  $("btnWindow").onclick = () => api(`${roomPath}/window`, { open: r.window !== "open" }).then(refresh);
+  $("btnSensor").onclick = () => api(`${roomPath}/window-sensor`, { fault: r.window !== "fault" }).then(refresh);
   $("occupied").onchange = (e) =>
     api(`/api/rooms/${encodeURIComponent(r.number)}/occupancy`, { occupied: e.target.checked }).then(refresh);
 }
@@ -271,6 +355,7 @@ function renderAlerts() {
 
 function render() {
   renderHeader();
+  renderAgent();
   if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
   renderSummary();
   renderRooms();
@@ -332,6 +417,13 @@ $("btnTests").onclick = async () => {
     $("testSummary").className = "fail";
   }
 };
+$("btnAgent").onclick = () =>
+  api(state.agent.enabled ? "/api/agent/stop" : "/api/agent/start", {}).then(refresh);
+$("agentDelay").onchange = () =>
+  api("/api/agent/settings", { resume_delay_minutes: Number($("agentDelay").value) }).then(refresh);
+$("randomWindows").onchange = () =>
+  api("/api/agent/settings", { random_windows: $("randomWindows").checked }).then(refresh);
+
 $("decisionModel").onchange = () =>
   api("/api/simulation/model", { decision_model: $("decisionModel").value }).then(refresh);
 
@@ -366,6 +458,6 @@ $("closeTests").onclick = () => $("testDialog").classList.add("hidden");
   scenarios = await api("/api/scenarios");
   await refresh();
   $("floorFilter").onchange = render;
-  $("onlyProblems").onchange = render;
+  $("viewFilter").onchange = render;
   setInterval(refresh, 1000);
 })();

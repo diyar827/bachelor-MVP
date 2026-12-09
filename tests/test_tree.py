@@ -63,18 +63,18 @@ def test_service_returns_both_models():
     assert result.models.decision_tree_path
 
 
-def test_hotel_with_tree_turns_off_for_open_window_and_saves_energy():
-    def run(decision_model, window):
+def test_agent_rule_has_priority_over_ml_in_simulation():
+    """I simuleringen ejes vinduesreglen af agenten: uden agent ser ML-modellen ikke vinduet."""
+    def run(agent_enabled):
         h = Hotel(["101"], season="vinter")
-        h.set_decision_model(decision_model)
-        if window:
-            h.start_room_scenario("101", "open_window")
-        for _ in range(6):
+        h.set_decision_model("decision_tree")
+        h.agent.enabled = agent_enabled
+        h.set_window("101", True)
+        for _ in range(2):
             h.step()
         return h.rooms["101"]
 
-    room = run("decision_tree", window=True)
-    assert room.action == "off"
-    assert room.models["decision_tree_action"] == "off"
-    # Med slukket anlæg bruges (næsten) ingen energi trods åbent vindue
-    assert room.energy_kwh < run("decision_tree", window=False).energy_kwh + 0.5
+    with_agent, without_agent = run(True), run(False)
+    assert with_agent.ac_status == "paused"
+    assert without_agent.ac_status == "on"
+    assert with_agent.energy_kwh < without_agent.energy_kwh
