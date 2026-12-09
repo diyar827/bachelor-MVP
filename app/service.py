@@ -53,7 +53,7 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
 
     rules = control.decide(
         room, recommended, data.outdoor_temperature, data.forecast_temperatures,
-        data.occupied, data.window_open,
+        data.occupied, data.window_open, data.tolerance,
     )
     tree_action, tree_confidence, tree_path = tree_model.predict(
         tree_model.features(

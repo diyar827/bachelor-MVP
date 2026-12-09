@@ -33,6 +33,8 @@ def test_open_window_with_ac_on_turns_ac_off():
 
 def test_paused_room_uses_no_energy():
     h = new_hotel()
+    # Gulvvarmen i badeværelset er et separat kredsløb, som agenten ikke sætter på pause
+    h.rooms["101"].settings.floor_heating_enabled = False
     h.set_window("101", True)
     h.step()
     before = h.rooms["101"].energy_kwh

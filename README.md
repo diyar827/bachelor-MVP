@@ -38,6 +38,7 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 - **Filter** – vælg én etage, og vis fx kun *åbne vinduer*, *aktive alarmer* eller *agenthandlinger*.
 - **Agent** – start/stop agenten, vælg hvor længe den venter, før styringen genoptages, og slå
   *tilfældige vinduer* til/fra. Banneret øverst viser agentens seneste handling.
+- **Højreklik på et værelse** – åbn **systemcenteret** (se nedenfor).
 - **Klik på et værelse** – se graf for de seneste 12 timer, vindues-, A/C- og agentstatus, agentens
   seneste handling med forklaring, og knapperne **Åbn/Luk vinduet** og **Simulér sensorfejl (vindue)**.
   Du kan også starte scenarierne *Sensorfejl*, *Anlæg virker ikke* og *Varme sidder fast på fuld*.
@@ -58,6 +59,99 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
 6. Skift **Styring** til *Beslutningstræ (ML)*, klik på et værelse og se træets beslutningssti.
 7. Lad simuleringen køre med *Tilfældige vinduer* slået til, og vælg filteret *Agenthandlinger*.
+
+## Systemcenter for hvert værelse
+
+![Systemcenteret for et værelse: værelsesskema med ventilation, ventiler, vindue, badeværelse og klimamode-grafer](docs/system-center.png)
+
+Systemcenteret samler alt om ét værelse og lader dig ændre værelsets indstillinger.
+**Alt er simuleret:** ændringer påvirker kun simuleringens tilstand, og der er ingen
+forbindelse til et rigtigt A/C- eller CTS-anlæg.
+
+### Sådan åbner du det
+
+- **Højreklik** på et værelse og vælg **⚙ Åbn systemcenter**. Browserens egen menu vises ikke.
+  Menuen kan også vise detaljer og åbne/lukke vinduet.
+- **Klik** på et værelse og tryk **⚙ Åbn systemcenter** i sidepanelet.
+- **Tastatur:** Tab til et værelse og tryk **S** (systemcenter), **Shift+F10** (menuen) eller
+  **Enter** (detaljer). **Esc** lukker.
+
+### Fanerne
+
+| Fane | Indhold |
+|---|---|
+| **Status** | Et **værelsesskema** (se nedenfor), status for varme, A/C og ventilation, beregnet og ønsket setpunkt og agentens seneste handling med tid og forklaring. Knapper til at simulere vindue og sensorfejl. |
+| **Temperatur og klima** | Varme til/fra og varme-setpoint, køling/A/C til/fra og køle-setpoint, ønsket temperatur, hysterese, setpunktsstiller og temperaturskalaen. |
+| **Ventilation og fan** | Fan speed (auto, lav, mellem, høj) og ventilation (auto, til, fra). |
+| **Komfort og standby** | Komfortområde (min/maks), standby til/fra, standby-temperaturer og badeværelset (gulvvarme til/fra, setpunkt, standby-setpunkt og hysterese). |
+| **Alarmer og hændelseslog** | Aktive alarmer (med Kvittér) og agentens hændelseslog for værelset. |
+
+### Værelsesskemaet (Status-fanen)
+
+Skemaet er inspireret af et CTS-billede, men alle tal kommer fra simuleringen:
+
+- **Indblæsning og udsugning** med spjæld (Åben/Lukket). Spjældene er åbne, når ventilationen kører.
+- **Ventilator** med trin (0–3), procent og om den står på Auto eller Manuel.
+- **Køle- og varmeventil** i procent. Jo mere anlægget køler eller varmer, jo mere åbner ventilen.
+- **Værelset:** setpunktsstiller (gæstens justering i K), kalkuleret setpunkt, aktuel temperatur
+  og hvor meget setpunktsstilleren må justere (±K).
+- **Vinduet:** lukket, åbent eller sensorfejl.
+- **Badeværelset:** eget kalkuleret setpunkt, aktuel temperatur, hysterese og gulvvarme
+  (Indkoblet/Udkoblet).
+- **Klimamode-grafer** for værelset og badeværelset. Røde linjer er varmegrænser, blå linjer
+  kølegrænser. De inderste linjer er komfort, de yderste standby, og de linjer, der bruges lige nu,
+  er fremhævet. Den stiplede linje er det kalkulerede setpunkt, og "Nu" er den aktuelle temperatur.
+- **Bundlinjen** viser rum nr., booking status og værelsesstatus (Komfort, Standby,
+  Pause eller Manuel kontrol).
+
+Skalaen viser standby-området, varmegrænsen, komfortområdet, kølegrænsen, hysteresen og den
+aktuelle temperatur ("Nu"). Den opdateres, mens du ændrer værdierne. Tryk **Gem ændringer** for at
+gemme, eller **Fortryd** for at gå tilbage. Du får en tydelig besked, om ændringen blev gemt.
+
+### Indstillinger og grænser
+
+Alle værdier valideres på serveren, før de gemmes. Grænserne står i `app/config.py`
+(`SETTINGS_LIMITS`) og kan ændres der.
+
+| Indstilling | Område | Trin |
+|---|---|---|
+| Ønsket temperatur, varme- og køle-setpoint, komfort min/maks | 16–28 °C | 0,5 °C |
+| Standby varme | 12–20 °C | 0,5 °C |
+| Standby køling | 24–32 °C | 0,5 °C |
+| Hysterese (værelse og badeværelse) | 0,2–3 °C | 0,1 °C |
+| Setpunktsstiller | ± det tilladte område, højst ±5 K | 0,5 K |
+| Setpunktsstillerens område | 0–5 K | 0,5 K |
+| Badeværelse setpunkt | 18–28 °C | 0,5 °C |
+| Badeværelse standby | 14–24 °C | 0,5 °C |
+
+Desuden skal komfort min være under komfort maks, den ønskede temperatur ligge i komfortområdet,
+varme-setpointet ligge på eller under komfort min og køle-setpointet på eller over komfort maks.
+Der skal være mindst 1 °C mellem varme og køling, og standby-grænserne skal ligge uden for dem.
+Badeværelsets standby-setpunkt skal være lavere end dets setpunkt, og setpunktsstilleren må ikke
+gå ud over det tilladte område. Ugyldige værdier giver en dansk fejlbesked, og intet gemmes.
+
+### Sådan bruger simuleringen indstillingerne
+
+- ML-anbefalingen holdes inden for komfortområdet. Hysteresen bruges som tolerance.
+- Setpunktsstilleren lægges oven i, men aldrig forbi varme- og kølesetpunktet.
+- Gulvvarmen i badeværelset tænder under setpunkt − hysterese/2 og slukker over
+  setpunkt + hysterese/2. Badeværelset påvirkes også af værelsets temperatur.
+- Kommer temperaturen under varme-setpoint minus hysterese, varmes der. Over køle-setpoint plus
+  hysterese køles der.
+- Et **ledigt** værelse med standby slået til holdes kun mellem standby-temperaturerne.
+- Er varme eller køling slået fra, bruges den ikke.
+- Fan speed påvirker, hvor hurtigt værelset varmes eller køles. Ventilation bruger lidt strøm og
+  trækker temperaturen svagt mod udetemperaturen.
+- **Agentens pause og manuel kontrol (alarmer) går altid forud for indstillingerne.**
+
+### Afprøv vindue-agenten med køling
+
+1. Vælg **Sommer** og tryk **Nulstil**, start evt. en **Hedebølge**.
+2. Åbn systemcenteret for et optaget værelse, der køler (blå prik).
+3. Tryk **Åbn vinduet (simulér)** på fanen Status og tryk **Ét skridt**. Agenten skriver fx
+   *"A/C sat på pause, fordi vinduet er åbent (A/C'en kølede, og sensoren er gyldig)"*.
+4. Tryk **Luk vinduet**. Styringen genoptages efter den forsinkelse, der er valgt under Agent.
+5. Tryk **Simulér sensorfejl (vindue)**: du får en advarsel, og agenten gør ikke noget automatisk.
 
 ## Agenten: sluk A/C ved åbent vindue
 
@@ -212,11 +306,14 @@ app/
   simulator.py       Simuleret gradvis regulering
   service.py         Samler de tre dele til én anbefaling
   hotel.py           Simulering af hele hotellet: fiktive værelser, vinduer, fysik, scenarier, alarmer
+  room_settings.py   Systemcenterets indstillinger: validering og hvordan de bruges i styringen
   agent.py           Agenten: overvåger vinduer og sætter A/C på pause (faste regler, simuleret)
   notifier.py        Sender mail ved nye alarmer (opsætning i .env)
   logging_config.py  Logning af anbefalinger, anomalier og handlinger
   main.py            FastAPI: API-endpoints og dashboard
 static/              Dashboardet (HTML, CSS, JavaScript – ingen build-trin)
+  system-center.js   Systemcenteret og højrekliksmenuen (adskilt fra app.js)
+  system-center.css  Systemcenterets layout (fylder hele skærmen på små skærme)
 data/rooms.json      Hotellets værelsesnumre
 start.py             Starter det hele med én kommando
 tests/               pytest-tests
@@ -276,6 +373,11 @@ manglende data, varmere og koldere vejr, statuskoder for alle endpoints og at in
 scenarier, alarmer, kvittering og værelseslisten. `tests/test_agent.py` tester agentens regler:
 A/C slukkes ved åbent vindue, ingen unødig handling, genoptagelse efter forsinkelse, hysterese,
 manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/stop.
+`tests/test_system_center.py` tester validering af indstillingerne, visning af værelsets tilstand,
+API'et, agentens reaktion, når vinduet åbnes under køling, værelsesskemaet (ventiler, spjæld,
+badeværelse og gulvvarme) og at et roligt døgn ikke giver falske alarmer. `tests/test_context_menu.py` tjekker
+højrekliksmenuen og åbner systemcenteret i en rigtig browser (springes over, hvis Playwright og
+Chrome/Chromium ikke er installeret).
 
 ## Dashboard-API
 
@@ -286,6 +388,8 @@ manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/sto
 | POST | `/api/simulation/start` / `stop` / `step` / `reset` | Styr simuleringen |
 | POST | `/api/rooms/{nummer}/scenario` | Start et scenarie på et værelse |
 | POST | `/api/rooms/{nummer}/scenario/stop` | Stop et scenarie før tid |
+| GET | `/api/rooms/{nummer}/settings` | Værelsets indstillinger og de tilladte grænser |
+| POST | `/api/rooms/{nummer}/settings` | Gem indstillinger (kun de felter du sender). Ugyldige værdier giver 422 med danske fejl |
 | POST | `/api/rooms/{nummer}/window` | Åbn/luk vinduet: `{"open": true}` |
 | POST | `/api/rooms/{nummer}/window-sensor` | Simulér fejl på vinduessensoren: `{"fault": true}` |
 | POST | `/api/agent/start` / `stop` | Start eller stop agenten |
