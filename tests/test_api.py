@@ -145,3 +145,16 @@ def test_simulation_errors(client):
     assert client.post("/api/weather", json={"scenario": "ufo"}).status_code == 422
     assert client.post("/api/alerts/9999/acknowledge").status_code == 404
     assert client.post("/api/simulation/reset", json={"season": "efterår"}).status_code == 422
+
+
+def test_close_window_and_email_endpoints(client):
+    client.post("/api/simulation/reset", json={})
+    number = client.get("/api/state").json()["rooms"][0]["number"]
+    client.post(f"/api/rooms/{number}/scenario", json={"scenario": "open_window"})
+    assert client.post(f"/api/rooms/{number}/scenario/stop").status_code == 200
+    assert client.get(f"/api/rooms/{number}").json()["scenario"] is None
+    assert client.post("/api/rooms/9999/scenario/stop").status_code == 404
+    status = client.get("/api/email/status")
+    assert status.status_code == 200
+    assert status.json()["configured"] is False  # Testene kører altid uden mail
+    assert client.post("/api/email/test").status_code == 400

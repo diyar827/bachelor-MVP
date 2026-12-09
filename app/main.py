@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from app import anomaly, service
 from app.hotel import ROOM_SCENARIOS, SEASONS, WEATHER_SCENARIOS, hotel, load_room_numbers
 from app.logging_config import get_logger
+from app.notifier import notifier
 from app.schemas import AnomalyResult, RecommendationResponse, TemperatureInput
 
 logger = get_logger()
@@ -102,8 +103,10 @@ class OccupancyRequest(BaseModel):
 
 @app.get("/api/state")
 def state() -> dict:
-    """Hele hotellets tilstand: værelser, historik, alarmer og vejr."""
-    return hotel.snapshot()
+    """Hele hotellets tilstand: værelser, alarmer, vejr og mail-status."""
+    snapshot = hotel.snapshot()
+    snapshot["email"] = notifier.status()
+    return snapshot
 
 
 @app.get("/api/scenarios")
@@ -163,6 +166,15 @@ def room_scenario(number: str, request: ScenarioRequest) -> dict:
     return {"room": number, "scenario": request.scenario}
 
 
+@app.post("/api/rooms/{number}/scenario/stop")
+def stop_room_scenario(number: str) -> dict:
+    """Stop et scenarie før tid, fx luk vinduet igen."""
+    if number not in hotel.rooms:
+        raise HTTPException(404, f"Værelse {number} findes ikke")
+    hotel.stop_room_scenario(number)
+    return {"room": number, "scenario": None}
+
+
 @app.post("/api/rooms/{number}/occupancy")
 def room_occupancy(number: str, request: OccupancyRequest) -> dict:
     if number not in hotel.rooms:
@@ -187,6 +199,22 @@ def acknowledge(alert_id: int) -> dict:
     except StopIteration:
         raise HTTPException(404, f"Alarm {alert_id} findes ikke")
     return alert.__dict__
+
+
+@app.get("/api/email/status")
+def email_status() -> dict:
+    """Er mail sat op, hvem modtager alarmer, og hvor mange er sendt?"""
+    return notifier.status()
+
+
+@app.post("/api/email/test")
+def email_test() -> dict:
+    """Send en testmail for at tjekke opsætningen i .env."""
+    try:
+        notifier.send_test()
+    except Exception as exc:  # noqa: BLE001 - vis fejlen i dashboardet
+        raise HTTPException(400, f"Testmail kunne ikke sendes: {exc}")
+    return {"sent": True, "recipients": notifier.settings.recipients}
 
 
 @app.post("/api/tests/run")
