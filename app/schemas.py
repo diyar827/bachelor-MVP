@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import config
 
-Action = Literal["heat", "cool", "maintain", "manual_review"]
+Action = Literal["heat", "cool", "maintain", "off", "manual_review"]
+DecisionModel = Literal["rules", "decision_tree"]
 
 
 class TemperatureInput(BaseModel):
@@ -47,6 +48,12 @@ class TemperatureInput(BaseModel):
     hvac_mode: Optional[Literal["heat", "cool"]] = Field(
         None, description="Hvad anlægget aktuelt gør (heat/cool), hvis det er aktivt"
     )
+    window_open: bool = Field(False, description="Er vinduet åbent? (vindues-sensor)")
+    decision_model: DecisionModel = Field(
+        "rules",
+        description="Hvilken model der bestemmer handlingen: 'rules' (regelbaseret) "
+        "eller 'decision_tree' (beslutningstræ)",
+    )
 
 
 class AnomalyResult(BaseModel):
@@ -64,6 +71,18 @@ class Simulation(BaseModel):
     steps: List[float]
 
 
+class ModelOutputs(BaseModel):
+    """Hvad hver model foreslår, så de kan sammenlignes."""
+
+    linear_regression_temperature: float
+    linear_regression_confidence: float
+    rules_action: Action
+    decision_tree_action: Action
+    decision_tree_confidence: float
+    decision_tree_path: List[str]
+    decision_model: DecisionModel
+
+
 class RecommendationResponse(BaseModel):
     current_room_temperature: float
     recommended_temperature: float
@@ -76,3 +95,4 @@ class RecommendationResponse(BaseModel):
     explanation: str
     simulation: Simulation
     model_note: str
+    models: Optional[ModelOutputs] = None

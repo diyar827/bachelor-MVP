@@ -33,6 +33,7 @@ logger = get_logger()
 ROOMS_FILE = Path(__file__).resolve().parent.parent / "data" / "rooms.json"
 TICK_MINUTES = 10
 HVAC_RATE = 0.4          # Maks. °C anlægget kan flytte temperaturen pr. tick
+KWH_PER_DEGREE = 0.3     # Simuleret energiforbrug: kWh pr. °C anlægget flytter
 HISTORY_LENGTH = 72      # 72 ticks = 12 timer
 RECENT_READINGS = 6      # Målinger brugt til anomalidetektion (1 time)
 
@@ -96,6 +97,13 @@ class Room:
     scenario_ticks_left: Optional[int] = 0
     history: List[float] = field(default_factory=list)
     setpoint_history: List[float] = field(default_factory=list)
+    energy_kwh: float = 0.0
+    models: Optional[dict] = None  # Hvad hver model foreslog ved seneste beslutning
+
+    @property
+    def window_open(self) -> bool:
+        """Simuleret vindues-sensor."""
+        return self.scenario == "open_window"
 
     @classmethod
     def from_number(cls, number: str) -> "Room":
@@ -139,6 +147,7 @@ class Hotel:
         self.sim_time = datetime(2026, 12, 8, 6, 0)
         self.running = False
         self.speed = 2.0  # ticks pr. sekund
+        self.decision_model = getattr(self, "decision_model", "rules")
         self.weather: Optional[str] = None
         self.weather_ticks_left = 0
         self.rng = random.Random(1)
@@ -199,6 +208,8 @@ class Hotel:
             hvac = max(0.0, min(HVAC_RATE, gap + 0.2))
         elif room.action == "cool":
             hvac = min(0.0, max(-HVAC_RATE, gap - 0.2))
+        elif room.action == "off":
+            hvac = 0.0  # Slukket for at spare energi
         else:
             # maintain: hold temperaturen og glid langsomt mod anbefalingen
             hvac = max(-HVAC_RATE, min(HVAC_RATE, -passive + 0.3 * gap))
@@ -209,6 +220,7 @@ class Hotel:
             hvac = HVAC_RATE
 
         room.true_temp = round(room.true_temp + passive + hvac, 2)
+        room.energy_kwh += abs(hvac) * KWH_PER_DEGREE
 
     def _read_sensor(self, room: Room) -> None:
         noise = self.rng.uniform(-0.05, 0.05)
@@ -239,6 +251,8 @@ class Hotel:
             recent_room_temperatures=recent,
             hvac_active_minutes=room.hvac_active_ticks * TICK_MINUTES,
             hvac_mode=hvac_mode,
+            window_open=room.window_open,
+            decision_model=self.decision_model,
         )
         result = service.recommend(data, log=False)
 
@@ -260,6 +274,7 @@ class Hotel:
         room.confidence = result.confidence
         room.explanation = result.explanation
         room.anomaly_types = result.anomaly_types
+        room.models = result.models.model_dump() if result.models else None
         room.setpoint_history = (room.setpoint_history + [room.recommended])[-HISTORY_LENGTH:]
 
         for anomaly_type, message in zip(result.anomaly_types, result.alerts):
@@ -337,6 +352,11 @@ class Hotel:
             self.weather_ticks_left = WEATHER_SCENARIOS[scenario][0]
             logger.info("SCENARIE start: %s", scenario)
 
+    def set_decision_model(self, model: str) -> None:
+        with self.lock:
+            self.decision_model = model
+            logger.info("MODEL skiftet: handlinger vælges nu af %s", model)
+
     def set_occupied(self, number: str, occupied: bool) -> None:
         with self.lock:
             self.rooms[number].occupied = occupied
@@ -373,6 +393,9 @@ class Hotel:
                 "scenario": ROOM_SCENARIOS[r.scenario][1] if r.scenario else None,
                 "scenario_key": r.scenario,
                 "scenario_ticks_left": r.scenario_ticks_left,
+                "window_open": r.window_open,
+                "energy_kwh": round(r.energy_kwh, 2),
+                "models": r.models,
                 "history": r.history,
                 "setpoint_history": r.setpoint_history,
             }
@@ -384,6 +407,8 @@ class Hotel:
                 "running": self.running,
                 "speed": self.speed,
                 "season": self.season,
+                "decision_model": self.decision_model,
+                "energy_kwh": round(sum(r.energy_kwh for r in self.rooms.values()), 1),
                 "sim_time": self.sim_time.strftime("%d-%m-%Y %H:%M"),
                 "outdoor": self.outdoor_at(self.sim_time),
                 "forecast": self.forecast(),

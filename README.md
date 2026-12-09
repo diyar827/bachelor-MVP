@@ -45,13 +45,45 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 ### Forslag til demo
 
 1. Tryk **Start simulering**. Værelserne holder sig omkring deres komforttemperatur.
-2. Klik på et værelse og vælg **Åbent vindue**. Temperaturen falder, systemet prøver at varme,
-   og efter ca. 30 min kommer alarmerne "Ingen reaktion" og "Meget koldt".
-   Tryk **Luk vinduet**, når du har set nok.
+2. Klik på et værelse og vælg **Åbent vindue**. Vindues-sensoren melder det, og anlægget slukkes
+   for at spare strøm. Temperaturen falder, og der kommer en alarm om "Meget koldt".
+   Tryk **Luk vinduet**, og værelset varmes op igen.
 3. Vælg **Sensorfejl** på et andet værelse. Målingen springer 9 °C, og værelset går straks i
    manuel kontrol.
 4. Tryk **Kvittér** på alarmerne, og værelset overgår til automatisk styring igen.
 5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
+6. Skift **Styring** til *Beslutningstræ (ML)*, klik på et værelse og se træets beslutningssti.
+
+## To ML-modeller: lineær regression og beslutningstræ
+
+Prototypen har to simple ML-modeller, der løser hver sin slags opgave:
+
+| | Lineær regression | Beslutningstræ |
+|---|---|---|
+| Forudsiger | et **tal**: den anbefalede temperatur | en **kategori**: handlingen `heat`, `cool`, `maintain` eller `off` |
+| Fil | `app/ml_model.py` | `app/tree_model.py` |
+| Input | rumtemperatur, udetemperatur, vejrudsigt, klokken | temperaturforskel, udetemperatur, ændring i vejrudsigt, klokken, optaget, vindue åbent |
+| Styrke | giver en glidende, præcis værdi | let at forklare: en række ja/nej-spørgsmål |
+
+**Beslutningstræet** er trænet på syntetiske "historiske beslutninger" fra en driftsleder, der
+sparer strøm. Det har selv lært regler som:
+
+- **Vindue åbent → sluk varme/køling** (handlingen `off`), så der ikke bruges strøm på at
+  varme eller køle for et åbent vindue.
+- Ledigt værelse om natten, og ikke for koldt → sluk.
+
+Den regelbaserede styring har også fået reglen "vindue åbent → sluk", så de to kan sammenlignes.
+
+**I dashboardet:**
+- Vælg under **Styring**, om det er de *regelbaserede* regler eller *beslutningstræet*, der
+  bestemmer handlingerne. Den lineære regression bestemmer altid måltemperaturen.
+- Klik på et værelse. Under **Modellernes forslag** står, hvad hver model foreslår lige nu, og hvilke
+  ja/nej-spørgsmål træet har stillet for at nå frem til sin beslutning.
+- **Om modellerne** viser træets nøjagtighed, hvor meget hver oplysning betyder for det, og hele træet.
+- **Energi (simuleret)** viser det samlede energiforbrug. Nulstil og kør samme forløb med hver model
+  for at sammenligne.
+
+Begge modeller er prototyper trænet på syntetiske data og er ikke produktionsklare AI-modeller.
 
 ## Alarmer på mail
 
@@ -99,7 +131,7 @@ For hvert værelse tager systemet imod rumtemperatur, udetemperatur, vejrudsigt,
 belægning og ønsket komforttemperatur og returnerer:
 
 - en **anbefalet temperatur**
-- en **handling**: `heat`, `cool`, `maintain` eller `manual_review`
+- en **handling**: `heat`, `cool`, `maintain`, `off` (slukket, fx ved åbent vindue) eller `manual_review`
 - en **forklaring** på beslutningen
 - information om **anomalier** og advarsler
 - en **simuleret, gradvis regulering** (maks. 2 °C pr. step)
@@ -112,7 +144,8 @@ app/
   schemas.py         Input/output-modeller med validering (Pydantic)
   control.py         Del 1: Regelbaseret styring (tolerance ±1 °C, vejrudsigt)
   anomaly.py         Del 2: Anomalidetektion (meget koldt/varmt, sensorfejl, spring, ingen reaktion)
-  ml_model.py        Del 3: ML-prototype (lineær regression på syntetiske data)
+  ml_model.py        Del 3: ML-prototype (lineær regression: anbefalet temperatur)
+  tree_model.py      Del 3: ML-prototype (beslutningstræ: handling, fx sluk ved åbent vindue)
   simulator.py       Simuleret gradvis regulering
   service.py         Samler de tre dele til én anbefaling
   hotel.py           Simulering af hele hotellet: fiktive værelser, fysik, scenarier, alarmer
@@ -187,6 +220,8 @@ scenarier, alarmer, kvittering og værelseslisten.
 | POST | `/api/rooms/{nummer}/scenario` | Start et scenarie på et værelse |
 | POST | `/api/rooms/{nummer}/scenario/stop` | Stop et scenarie, fx luk vinduet |
 | POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt |
+| POST | `/api/simulation/model` | Vælg regler eller beslutningstræ |
+| GET | `/api/models` | Info om modellerne og hele beslutningstræet |
 | POST | `/api/weather` | Start hedebølge eller kuldeperiode |
 | POST | `/api/alerts/{id}/acknowledge` | Kvittér for en alarm |
 | GET | `/api/email/status` | Er mail sat op, og hvor mange er sendt |
@@ -271,3 +306,5 @@ svarer API'en med statuskode **422** og en beskrivelse af fejlen.
 | `recent_room_temperatures` | liste af tal | nej | Seneste målinger, ældste først |
 | `hvac_active_minutes` | heltal | nej (0) | Hvor længe varme/køling har kørt |
 | `hvac_mode` | `heat`/`cool` | nej | Hvad anlægget gør lige nu |
+| `window_open` | bool | nej (false) | Er vinduet åbent? |
+| `decision_model` | `rules`/`decision_tree` | nej (`rules`) | Hvilken model vælger handlingen |

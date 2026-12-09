@@ -67,10 +67,10 @@ def detect(
     if not sensor_problem:
         if room < config.VERY_COLD:
             types.append("very_cold")
-            alerts.append(f"Værelset er meget koldt ({room} °C). Der varmes gradvist op.")
+            alerts.append(f"Værelset er meget koldt ({room} °C).")
         elif room > config.VERY_HOT:
             types.append("very_hot")
-            alerts.append(f"Værelset er meget varmt ({room} °C). Der køles gradvist ned.")
+            alerts.append(f"Værelset er meget varmt ({room} °C).")
 
     if sensor_problem:
         severity, action = "critical", "manual_review"

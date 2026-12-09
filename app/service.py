@@ -2,15 +2,18 @@
 
 Rækkefølge:
 1. Anomalidetektion – ved sensorfejl stoppes der, og handlingen er manual_review.
-2. ML-modellen foreslår en anbefalet temperatur (komforttemperatur ± lille korrektion).
-3. Den regelbaserede styring beslutter heat/cool/maintain ud fra den anbefalede temperatur.
+2. Lineær regression foreslår en anbefalet temperatur (komforttemperatur ± lille korrektion).
+3. Handlingen (heat/cool/maintain/off) vælges af enten den regelbaserede styring eller
+   beslutningstræet, alt efter `decision_model`. Begge modellers forslag returneres altid,
+   så de kan sammenlignes.
 4. Ændringen begrænses af sikkerhedsgrænsen, og reguleringen simuleres gradvist.
 """
 
 from app import anomaly, config, control
+from app.tree_model import tree_model
 from app.logging_config import get_logger
 from app.ml_model import MODEL_NOTE, model
-from app.schemas import RecommendationResponse, TemperatureInput
+from app.schemas import ModelOutputs, RecommendationResponse, TemperatureInput
 from app.simulator import simulate
 
 logger = get_logger()
@@ -42,28 +45,63 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
             logger.warning("HANDLING manual_review room=%s", room)
         return response
 
-    recommended, confidence = model.recommend(
+    recommended, lr_confidence = model.recommend(
         room, data.outdoor_temperature, data.forecast_temperatures, data.hour,
         data.target_temperature,
     )
     recommended = max(config.MIN_SETPOINT, min(config.MAX_SETPOINT, recommended))
 
-    decision = control.decide(
-        room, recommended, data.outdoor_temperature, data.forecast_temperatures, data.occupied
+    rules = control.decide(
+        room, recommended, data.outdoor_temperature, data.forecast_temperatures,
+        data.occupied, data.window_open,
+    )
+    tree_action, tree_confidence, tree_path = tree_model.predict(
+        tree_model.features(
+            room, recommended, data.outdoor_temperature, data.forecast_temperatures,
+            data.hour, data.occupied, data.window_open,
+        )
     )
 
-    explanation = decision.reason
+    if data.decision_model == "decision_tree":
+        action = tree_action
+        # Træet siger kun retningen; størrelsen kommer fra den anbefalede temperatur.
+        # Mindst 0,5 °C, så retningen altid passer med handlingen (fx forkøling).
+        if action == "heat":
+            adjustment = control.clamp_adjustment(max(recommended - room, 0.5))
+        elif action == "cool":
+            adjustment = control.clamp_adjustment(min(recommended - room, -0.5))
+        else:
+            adjustment = 0.0
+        explanation = (
+            f"Beslutningstræet valgte '{action}' ({tree_confidence:.0%} sikker): "
+            + " → ".join(tree_path) + "."
+        )
+        confidence = round(lr_confidence * tree_confidence, 2)
+    else:
+        action, adjustment, explanation = rules.action, rules.adjustment, rules.reason
+        confidence = lr_confidence
+
+    models = ModelOutputs(
+        linear_regression_temperature=recommended,
+        linear_regression_confidence=lr_confidence,
+        rules_action=rules.action,
+        decision_tree_action=tree_action,
+        decision_tree_confidence=tree_confidence,
+        decision_tree_path=tree_path,
+        decision_model=data.decision_model,
+    )
+
     if not data.forecast_temperatures:
         explanation += " Der var ingen vejrudsigt, så kun aktuel udetemperatur er brugt."
     if anomaly_result.anomaly_detected:
         explanation += " " + " ".join(anomaly_result.alerts)
 
-    target_for_simulation = room if decision.action == "maintain" else recommended
+    target_for_simulation = recommended if action in ("heat", "cool") else room
     response = RecommendationResponse(
         current_room_temperature=room,
         recommended_temperature=recommended,
-        action=decision.action,
-        adjustment=decision.adjustment,
+        action=action,
+        adjustment=adjustment,
         anomaly_detected=anomaly_result.anomaly_detected,
         anomaly_types=anomaly_result.anomaly_types,
         alerts=anomaly_result.alerts,
@@ -71,10 +109,11 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
         explanation=explanation,
         simulation=simulate(room, target_for_simulation),
         model_note=MODEL_NOTE,
+        models=models,
     )
     if log:
         logger.info(
             "ANBEFALING room=%s recommended=%s action=%s adjustment=%s confidence=%s",
-            room, recommended, decision.action, decision.adjustment, confidence,
+            room, recommended, action, adjustment, confidence,
         )
     return response
