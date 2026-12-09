@@ -48,6 +48,15 @@
       <button data-weather="heatwave">☀ Hedebølge</button>
       <button data-weather="cold_snap">❄ Kuldeperiode</button>
     </div>
+    <div class="group">
+      <label>Styring
+        <select id="decisionModel">
+          <option value="rules">Regelbaseret</option>
+          <option value="decision_tree">Beslutningstræ (ML)</option>
+        </select>
+      </label>
+      <button id="btnModels">Om modellerne</button>
+    </div>
     <div class="group right">
       <button id="btnTests">✓ Kør tests</button>
     </div>
@@ -64,6 +73,7 @@
         <span class="legend-inline">
           <span><i class="dot heat"></i>Varmer</span>
           <span><i class="dot cool"></i>Køler</span>
+          <span><i class="dot off"></i>Slukket</span>
           <span><i class="dot warn"></i>Advarsel</span>
           <span><i class="dot crit"></i>Manuel kontrol</span>
         </span>

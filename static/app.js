@@ -4,6 +4,7 @@ const ACTION_LABEL = {
   heat: "Varmer",
   cool: "Køler",
   maintain: "Holder",
+  off: "Slukket",
   manual_review: "Manuel kontrol",
 };
 const ANOMALY_LABEL = {
@@ -78,6 +79,7 @@ function renderHeader() {
   const run = $("btnRun");
   run.textContent = state.running ? "⏸ Pause" : "▶ Start simulering";
   $("season").value = state.season;
+  $("decisionModel").value = state.decision_model;
 }
 
 function renderSummary() {
@@ -90,6 +92,8 @@ function renderSummary() {
     ["Gns. temperatur", fmt(avg)],
     ["Varmer", count((r) => r.action === "heat")],
     ["Køler", count((r) => r.action === "cool")],
+    ["Slukket", count((r) => r.action === "off")],
+    ["Energi (simuleret)", `${state.energy_kwh.toFixed(0)} kWh`],
     ["Manuel kontrol", count((r) => r.locked)],
     ["Åbne alarmer", openAlerts],
   ].map(([label, value]) => `<div class="stat"><span class="label">${label}</span><strong>${value}</strong></div>`).join("");
@@ -140,6 +144,34 @@ function renderRooms() {
   }).join("");
 }
 
+function renderModels(r) {
+  const m = r.models;
+  if (!m) return "";
+  const inControl = (name) => (m.decision_model === name ? "in-control" : "");
+  const tag = (name) => (m.decision_model === name ? " · styrer nu" : "");
+  return `
+    <div class="models">
+      <p class="label">Modellernes forslag</p>
+      <div class="model-row ${inControl("rules")}">
+        <span class="name">Regelbaseret<small>håndskrevne regler${tag("rules")}</small></span>
+        <span><span class="chip ${m.rules_action}">${ACTION_LABEL[m.rules_action]}</span></span>
+      </div>
+      <div class="model-row ${inControl("decision_tree")}">
+        <span class="name">Beslutningstræ<small>ML, vælger handling${tag("decision_tree")}</small></span>
+        <span>
+          <span class="chip ${m.decision_tree_action}">${ACTION_LABEL[m.decision_tree_action]}</span>
+          <span class="muted"> ${Math.round(m.decision_tree_confidence * 100)} % sikker</span>
+          <ol class="path">${m.decision_tree_path.map((p) => `<li>${esc(p)}</li>`).join("")}</ol>
+        </span>
+      </div>
+      <div class="model-row">
+        <span class="name">Lineær regression<small>ML, vælger temperatur</small></span>
+        <span><strong>${fmt(m.linear_regression_temperature)}</strong>
+          <span class="muted"> ${Math.round(m.linear_regression_confidence * 100)} % sikker</span></span>
+      </div>
+    </div>`;
+}
+
 function renderDetail() {
   const r = detail;
   if (!r) return;
@@ -155,7 +187,7 @@ function renderDetail() {
       <span><i style="background:#9aa3b5"></i>Anbefalet</span>
       <span><i style="background:#2e9d6a"></i>Komfort</span>
     </div>
-    <p class="label">Etage ${esc(r.floor)} · vinduer mod ${esc(r.orientation)}${r.scenario ? ` · scenarie: <b>${esc(r.scenario)}</b>` : ""}</p>
+    <p class="label">Etage ${esc(r.floor)} · vinduer mod ${esc(r.orientation)} · vindue ${r.window_open ? "<b>åbent</b>" : "lukket"} · energi ${r.energy_kwh.toFixed(1)} kWh</p>
     <div class="detail-grid">
       <div><span class="label">Målt temperatur</span><strong>${fmt(r.temperature)}</strong></div>
       <div><span class="label">Anbefalet</span><strong>${fmt(r.recommended)}</strong></div>
@@ -165,6 +197,7 @@ function renderDetail() {
       <div><span class="label">Anomalier</span><strong>${esc(anomalies)}</strong></div>
     </div>
     <div class="explanation">${esc(r.explanation || "Ingen beslutning endnu. Start simuleringen.")}</div>
+    ${renderModels(r)}
     ${r.scenario ? `
       <div class="scenario-active">
         <span>Scenarie i gang: <b>${esc(r.scenario)}</b></span>
@@ -299,6 +332,32 @@ $("btnTests").onclick = async () => {
     $("testSummary").className = "fail";
   }
 };
+$("decisionModel").onchange = () =>
+  api("/api/simulation/model", { decision_model: $("decisionModel").value }).then(refresh);
+
+$("btnModels").onclick = async () => {
+  const info = await api("/api/models");
+  const lr = info.linear_regression;
+  const dt = info.decision_tree;
+  const max = Math.max(...Object.values(dt.feature_importances), 0.01);
+  $("dialogTitle").textContent = "Om modellerne";
+  $("testSummary").className = "model-info";
+  $("testSummary").innerHTML = `
+    <p>Begge modeller er prototyper, der er trænet på syntetiske data.</p>
+    <h3>Lineær regression · forudsiger et tal</h3>
+    <p>${esc(lr.purpose)} Forklaringsgrad (R²) på træningsdata: <b>${lr.r2_on_training_data}</b>.</p>
+    <h3>Beslutningstræ · forudsiger en kategori</h3>
+    <p>${esc(dt.purpose)} Træffer ${(dt.accuracy_on_training_data * 100).toFixed(1)} % rigtigt på træningsdata,
+       dybde ${dt.depth}, ${dt.leaves} blade. Det har selv lært fx "vindue åbent → sluk" ud fra data.</p>
+    <p class="label">Hvor meget hver oplysning betyder for træet</p>
+    ${Object.entries(dt.feature_importances).sort((a, b) => b[1] - a[1]).map(([name, v]) => `
+      <div class="importance"><span>${esc(name)}</span>
+        <div class="bar" style="width:${(v / max) * 100}%"></div><span>${(v * 100).toFixed(0)} %</span></div>`).join("")}
+    <p class="label" style="margin-top:12px">Hele træet</p>`;
+  $("testOutput").textContent = dt.tree_text;
+  $("testDialog").classList.remove("hidden");
+};
+
 $("closeTests").onclick = () => $("testDialog").classList.add("hidden");
 
 // --- Start ----------------------------------------------------------------------
