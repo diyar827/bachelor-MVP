@@ -49,7 +49,7 @@ def test_hvac_failure_detected():
 
 def test_open_window_gives_cold_alert():
     h = new_hotel()
-    h.start_room_scenario("201", "open_window")
+    h.set_window("201", True)
     for _ in range(12):
         h.step()
     types = {a.type for a in h.alerts if a.room == "201"}
@@ -102,18 +102,18 @@ def test_room_list_from_file():
     assert floors == set(range(8))
 
 
-def test_open_window_lasts_until_closed():
+def test_closing_window_heats_room_again():
     h = new_hotel()
-    h.start_room_scenario("201", "open_window")
-    for _ in range(30):
+    h.set_window("201", True)
+    for _ in range(8):
         h.step()
-    assert h.rooms["201"].scenario == "open_window"
-    h.stop_room_scenario("201")
-    assert h.rooms["201"].scenario is None
-    before = h.rooms["201"].true_temp
+    assert h.rooms["201"].ac_status == "paused"
+    h.set_window("201", False)
     for alert in list(h.alerts):
         if alert.room == "201":
             h.acknowledge(alert.id)
-    for _ in range(6):
+    before = h.rooms["201"].true_temp
+    for _ in range(8):
         h.step()
+    assert h.rooms["201"].ac_status == "on"
     assert h.rooms["201"].true_temp > before  # Vinduet er lukket, og der varmes op igen

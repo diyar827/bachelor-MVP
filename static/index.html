@@ -57,6 +57,18 @@
       </label>
       <button id="btnModels">Om modellerne</button>
     </div>
+    <div class="group agent-controls">
+      <button id="btnAgent" class="agent-on">● Agent kører</button>
+      <label>Genoptag efter
+        <select id="agentDelay">
+          <option value="10">10 min</option>
+          <option value="20">20 min</option>
+          <option value="30">30 min</option>
+          <option value="60">60 min</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="randomWindows"> Tilfældige vinduer</label>
+    </div>
     <div class="group right">
       <button id="btnTests">✓ Kør tests</button>
     </div>
@@ -64,16 +76,27 @@
 
   <main class="layout">
     <section>
+      <div class="agent-banner" id="agentBanner"></div>
       <div class="summary" id="summary"></div>
       <div class="filters">
         <label>Etage
           <select id="floorFilter"><option value="all">Alle etager</option></select>
         </label>
-        <label><input type="checkbox" id="onlyProblems"> Vis kun værelser med alarm eller aktiv regulering</label>
+        <label>Vis
+          <select id="viewFilter">
+            <option value="all">Alle værelser</option>
+            <option value="window">Åbne vinduer / sensorfejl</option>
+            <option value="alarm">Aktive alarmer</option>
+            <option value="agent">Agenthandlinger</option>
+            <option value="active">Alarm eller aktiv regulering</option>
+          </select>
+        </label>
         <span class="legend-inline">
           <span><i class="dot heat"></i>Varmer</span>
           <span><i class="dot cool"></i>Køler</span>
           <span><i class="dot off"></i>Slukket</span>
+          <span><i class="swatch paused"></i>Pause (agent)</span>
+          <span><i class="win-icon"></i>Vindue åbent</span>
           <span><i class="dot warn"></i>Advarsel</span>
           <span><i class="dot crit"></i>Manuel kontrol</span>
         </span>
@@ -83,7 +106,14 @@
 
     <aside class="side">
       <div class="panel" id="detail">
-        <p class="muted">Klik på et værelse for at se detaljer, graf og scenarier.</p>
+        <p class="muted">Klik på et værelse for at se detaljer, vindue, A/C og agentens handlinger.</p>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Agentens hændelseslog</h2>
+          <span id="agentCount" class="count zero">0</span>
+        </div>
+        <div id="agentLog"><p class="muted">Ingen hændelser endnu.</p></div>
       </div>
       <div class="panel">
         <div class="panel-head">

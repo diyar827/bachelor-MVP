@@ -141,3 +141,43 @@ button.stop { background: var(--accent); color: #fff; border-color: var(--accent
 .importance { display: grid; grid-template-columns: 160px 1fr 50px; gap: 8px; align-items: center; font-size: 13px; margin: 4px 0; }
 .model-info h3 { font-size: 14px; margin: 16px 0 6px; }
 .model-info p { margin: 4px 0; }
+
+/* --- Agent ------------------------------------------------------------------- */
+:root { --paused: #7a5cc7; --win: #1f8fb3; }
+button.agent-on { background: #eaf6ef; border-color: #9fd3b7; color: #1f6b48; font-weight: 600; }
+button.agent-off { background: #f3f4f7; color: var(--muted); font-weight: 600; }
+.agent-controls label { color: var(--muted); }
+.agent-banner { display: flex; gap: 12px; align-items: center; background: #f3effc; border: 1px solid #ddd2f6;
+  border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; }
+.agent-banner.off { background: #f3f4f7; border-color: var(--line); color: var(--muted); }
+.agent-banner b { color: var(--paused); }
+.agent-banner .latest { color: var(--ink); }
+.room.paused { background: #f3effc; border-color: #c9b8f0; }
+.room .win { position: absolute; top: 5px; left: 5px; width: 9px; height: 9px; border: 2px solid var(--win); border-radius: 2px; }
+.room .win.fault { border-color: var(--crit); background: repeating-linear-gradient(45deg, var(--crit) 0 2px, transparent 2px 4px); }
+.swatch { display: inline-block; width: 12px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+.swatch.paused { background: #e2d8f8; border: 1px solid #c9b8f0; }
+.win-icon { display: inline-block; width: 9px; height: 9px; border: 2px solid var(--win); border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+.status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
+.status-box { border-radius: 8px; padding: 8px 10px; background: #f7f8fa; }
+.status-box strong { display: block; font-size: 14px; }
+.status-box.open, .status-box.paused, .status-box.waiting { background: #f3effc; }
+.status-box.open strong { color: var(--win); }
+.status-box.paused strong, .status-box.waiting strong { color: var(--paused); }
+.status-box.fault { background: #fdeaea; } .status-box.fault strong { color: var(--crit); }
+.status-box.on strong { color: var(--ok); }
+.agent-last { border-left: 4px solid var(--paused); background: #f8f6fd; border-radius: 8px; padding: 8px 10px; font-size: 13px; margin: 8px 0; }
+.agent-last.warning { border-left-color: var(--warn); background: #fff8e6; }
+.agent-last p { margin: 2px 0; }
+.rule { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #e2d8f8; color: var(--paused); }
+.log { max-height: 340px; overflow-y: auto; }
+.log-item { border-bottom: 1px solid var(--line); padding: 6px 2px; font-size: 12px; }
+.log-item:last-child { border-bottom: 0; }
+.log-item .row { display: flex; justify-content: space-between; gap: 8px; }
+.log-item .what { font-weight: 600; font-size: 13px; }
+.log-item p { margin: 2px 0; color: var(--muted); }
+.log-item.action { border-left: 3px solid var(--paused); padding-left: 6px; }
+.log-item.warning { border-left: 3px solid var(--warn); padding-left: 6px; }
+.btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+#agentCount { background: var(--paused); }
+#agentCount.zero { background: #eef0f4; color: var(--muted); }
