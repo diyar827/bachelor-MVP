@@ -100,3 +100,20 @@ def test_room_list_from_file():
     assert numbers[0] == "001" and numbers[-1] == "753"
     floors = {Room.from_number(n).floor for n in numbers}
     assert floors == set(range(8))
+
+
+def test_open_window_lasts_until_closed():
+    h = new_hotel()
+    h.start_room_scenario("201", "open_window")
+    for _ in range(30):
+        h.step()
+    assert h.rooms["201"].scenario == "open_window"
+    h.stop_room_scenario("201")
+    assert h.rooms["201"].scenario is None
+    before = h.rooms["201"].true_temp
+    for alert in list(h.alerts):
+        if alert.room == "201":
+            h.acknowledge(alert.id)
+    for _ in range(6):
+        h.step()
+    assert h.rooms["201"].true_temp > before  # Vinduet er lukket, og der varmes op igen
