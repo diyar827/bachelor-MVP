@@ -21,6 +21,8 @@ from app import anomaly, service
 from app.hotel import ROOM_SCENARIOS, SEASONS, WEATHER_SCENARIOS, hotel, load_room_numbers
 from app.logging_config import get_logger
 from app.notifier import notifier
+from app.ml_model import model as regression_model
+from app.tree_model import tree_model
 from app.schemas import AnomalyResult, RecommendationResponse, TemperatureInput
 
 logger = get_logger()
@@ -93,6 +95,10 @@ class ResetRequest(BaseModel):
     season: Literal["vinter", "sommer"] = "vinter"
 
 
+class ModelRequest(BaseModel):
+    decision_model: Literal["rules", "decision_tree"]
+
+
 class ScenarioRequest(BaseModel):
     scenario: str
 
@@ -154,6 +160,34 @@ def room_detail(number: str) -> dict:
     if number not in hotel.rooms:
         raise HTTPException(404, f"Værelse {number} findes ikke")
     return hotel.room_detail(number)
+
+
+@app.post("/api/simulation/model")
+def choose_model(request: ModelRequest) -> dict:
+    """Vælg om regler eller beslutningstræ bestemmer handlingerne i simuleringen."""
+    hotel.set_decision_model(request.decision_model)
+    return {"decision_model": request.decision_model}
+
+
+@app.get("/api/models")
+def models_info() -> dict:
+    """Information om de to ML-modeller, til forklaring i dashboardet."""
+    return {
+        "linear_regression": {
+            "purpose": "Forudsiger den anbefalede temperatur (et tal).",
+            "r2_on_training_data": round(regression_model.r2, 3),
+            "features": ["Rumtemperatur", "Udetemperatur", "Gns. vejrudsigt", "Klokken (sin)", "Klokken (cos)"],
+            "coefficients": [round(float(c), 3) for c in regression_model.model.coef_],
+        },
+        "decision_tree": {
+            "purpose": "Vælger handlingen: heat, cool, maintain eller off (en kategori).",
+            "accuracy_on_training_data": round(tree_model.accuracy, 3),
+            "depth": int(tree_model.model.get_depth()),
+            "leaves": int(tree_model.model.get_n_leaves()),
+            "feature_importances": tree_model.importances(),
+            "tree_text": tree_model.as_text(),
+        },
+    }
 
 
 @app.post("/api/rooms/{number}/scenario")

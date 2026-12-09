@@ -3,9 +3,10 @@
 Reglerne:
 1. Sammenlign rumtemperatur med ønsket temperatur.
 2. Inden for tolerancen (±1 °C) gøres intet – det undgår konstante små reguleringer.
-3. Vejrudsigten kan udløse en lille forebyggende regulering, hvis udetemperaturen
+3. Er vinduet åbent, slukkes varme/køling for at spare energi.
+4. Vejrudsigten kan udløse en lille forebyggende regulering, hvis udetemperaturen
    ændrer sig markant i de kommende timer.
-4. Ændringen begrænses altid til sikkerhedsgrænsen pr. step.
+5. Ændringen begrænses altid til sikkerhedsgrænsen pr. step.
 """
 
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from app import config
 
 @dataclass
 class ControlDecision:
-    action: str          # heat, cool eller maintain
+    action: str          # heat, cool, maintain eller off
     adjustment: float    # Ønsket ændring af setpoint i dette step (°C)
     reason: str
 
@@ -40,8 +41,15 @@ def decide(
     outdoor: float,
     forecast: Optional[List[float]] = None,
     occupied: bool = True,
+    window_open: bool = False,
 ) -> ControlDecision:
-    """Beslut om der skal køles, varmes eller holdes uændret."""
+    """Beslut om der skal køles, varmes, holdes uændret eller slukkes."""
+    if window_open:
+        # Det giver ingen mening at varme/køle for åbent vindue: sluk og spar energi.
+        return ControlDecision(
+            "off", 0.0,
+            "Vinduet er åbent, så varme og køling slukkes for at spare energi.",
+        )
     tolerance = config.TOLERANCE if occupied else config.UNOCCUPIED_TOLERANCE
     diff = room - target                      # + = for varmt, - = for koldt
     trend = forecast_trend(outdoor, forecast)
