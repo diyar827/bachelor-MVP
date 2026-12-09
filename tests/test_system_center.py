@@ -189,3 +189,94 @@ def test_settings_change_does_not_override_manual_review():
     h.step()
     assert room.locked and room.action == "manual_review"
     assert h.device_status(room)["heating"] == "Spærret (manuel kontrol)"
+
+
+# --- Værelsesskema: setpunktsstiller, badeværelse, ventiler og spjæld ----------------
+
+def test_setpoint_offset_must_stay_within_allowed_range():
+    current = RoomSettings.defaults_for(22.0)
+    RoomSettingsUpdate(setpoint_offset=3.0).merged(current)  # Inden for ±3 K
+    with pytest.raises(ValidationError, match="Setpunktsstilleren"):
+        RoomSettingsUpdate(setpoint_offset=2.0, setpoint_offset_range=1.0).merged(current)
+
+
+def test_setpoint_offset_moves_setpoint_but_not_past_heating_and_cooling():
+    s = RoomSettings.defaults_for(22.0).model_copy(update={"setpoint_offset": 1.0})
+    assert apply_settings(s, 22.0, True, "maintain", 22.0).recommended == 23.0
+    s = s.model_copy(update={"setpoint_offset": 3.0})
+    assert apply_settings(s, 22.0, True, "maintain", 22.0).recommended == s.cooling_setpoint
+
+
+def test_action_follows_clamped_setpoint():
+    # Modellen vil køle mod 18,5 °C, men komfort min er 21 °C: så skal der ikke køles
+    s = RoomSettings.defaults_for(22.0)
+    d = apply_settings(s, 20.5, True, "cool", 18.5)
+    assert d.action == "maintain" and d.recommended == s.comfort_min
+
+
+def test_bathroom_validation_and_floor_heating_hysteresis():
+    from app.room_settings import floor_heating_should_run
+
+    with pytest.raises(ValidationError, match="Badeværelsets standby"):
+        RoomSettingsUpdate(bathroom_standby_setpoint=22.0).merged(RoomSettings.defaults_for(22.0))
+    s = RoomSettings.defaults_for(22.0)  # Badeværelse 22 °C, hysterese 2 °C
+    assert floor_heating_should_run(s, 20.9, True, False) is True    # Under 22 − 1
+    assert floor_heating_should_run(s, 22.5, True, True) is True     # Inden for båndet: bliv ved
+    assert floor_heating_should_run(s, 22.5, True, False) is False
+    assert floor_heating_should_run(s, 23.1, True, True) is False    # Over 22 + 1
+    assert floor_heating_should_run(s, 18.5, False, False) is False  # Ledigt: standby 18 °C
+    off = s.model_copy(update={"floor_heating_enabled": False})
+    assert floor_heating_should_run(off, 15.0, True, False) is False
+
+
+def test_schematic_shows_valves_dampers_and_bathroom():
+    h = new_hotel()
+    room = h.rooms["101"]
+    room.occupied = True
+    room.settings = room.settings.model_copy(update={"ventilation": "on"})
+    room.true_temp = room.reading = room.settings.heating_setpoint - 2.0
+    room.history = [room.reading] * 7
+    h.step()
+    sc = h.room_detail("101")["schematic"]
+    assert room.action == "heat"
+    assert sc["heating_valve"] > 0 and sc["cooling_valve"] == 0
+    assert sc["supply_damper"] == sc["exhaust_damper"] == "Åben"
+    assert 1 <= sc["fan_step"] <= 3 and sc["fan_percent"] > 0
+    assert set(sc["bathroom"]) >= {"temperature", "setpoint", "hysteresis", "floor_heating"}
+
+    h.update_settings("101", RoomSettingsUpdate(ventilation="off"))
+    h.step()
+    assert h.room_detail("101")["schematic"]["supply_damper"] == "Lukket"
+
+
+def test_room_status_for_bottom_bar():
+    h = new_hotel()
+    room = h.rooms["101"]
+    room.occupied = True
+    assert h.room_status(room) == "Komfort"
+    room.occupied = False
+    assert h.room_status(room) == "Standby"
+    h.set_window("101", True)
+    h.step()
+    assert h.room_status(room) == "Pause (vindue åbent)"
+
+
+def test_no_response_only_counts_readings_while_hvac_runs():
+    # Temperaturen steg, før kølingen startede. Det må ikke ligne, at kølingen ikke virker.
+    h = new_hotel(season="sommer")
+    room = h.rooms["101"]
+    room.history = [25.8, 25.9, 26.2, 26.4, 26.7, 26.3, 26.1, 25.8]
+    room.reading = 25.8
+    room.action, room.hvac_active_ticks = "cool", 3
+    data = h.temperature_input(room)
+    assert data.recent_room_temperatures == [26.7, 26.3, 26.1]
+
+
+@pytest.mark.parametrize("season", ["vinter", "sommer"])
+def test_a_quiet_day_gives_no_false_alarms(season):
+    numbers = [f"{f}{n:02d}" for f in range(1, 4) for n in range(1, 21)]
+    h = Hotel(numbers, season=season)
+    h.random_windows = False
+    for _ in range(144):  # Ét døgn
+        h.step()
+    assert [a.type for a in h.alerts] == []

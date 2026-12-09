@@ -26,5 +26,9 @@ SETTINGS_LIMITS = {
     "standby_heating": (12.0, 20.0, 0.5),   # laveste temperatur i standby
     "standby_cooling": (24.0, 32.0, 0.5),   # højeste temperatur i standby
     "hysteresis": (0.2, 3.0, 0.1),          # skiftemargin mellem varme/køl/hold
+    "setpoint_offset": (-5.0, 5.0, 0.5),    # setpunktsstiller (gæstens justering) i K
+    "setpoint_offset_range": (0.0, 5.0, 0.5),  # hvor meget setpunktsstilleren må flytte (± K)
+    "bathroom_setpoint": (18.0, 28.0, 0.5),  # badeværelsets komfortsetpunkt (gulvvarme)
+    "bathroom_standby": (14.0, 24.0, 0.5),   # badeværelsets setpunkt i standby
 }
 MIN_DEADBAND = 1.0                 # Mindste afstand mellem varme- og kølesetpunkt

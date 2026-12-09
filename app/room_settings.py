@@ -16,6 +16,11 @@ Temperaturskalaen (lav → høj):
 - Standby:           i et ledigt værelse slukkes anlægget, og der varmes/køles kun, hvis
                      temperaturen kommer uden for standby-grænserne.
 - Varme/køling fra:  så bruges den handling aldrig, uanset hvad modellerne foreslår.
+- Setpunktsstiller:  gæstens justering i K (fx +1,0 K). Lægges oven i det beregnede setpunkt,
+                     men kun inden for ± det tilladte område og mellem varme- og kølesetpunktet.
+- Badeværelse:       eget setpunkt med gulvvarme og egen hysterese (gulvvarmen tænder under
+                     setpunkt − hysterese/2 og slukker over setpunkt + hysterese/2). I standby
+                     bruges badeværelsets standby-setpunkt.
 """
 
 from dataclasses import dataclass
@@ -32,15 +37,18 @@ FAN_LABELS = {"auto": "Auto", "low": "Lav", "medium": "Medium", "high": "Høj", 
 FAN_RATE = {"low": 0.25, "medium": 0.4, "high": 0.55}  # Maks. °C pr. 10 min
 
 
-def _limit(name: str):
+def _limit(name: str, default: Optional[float] = None):
     low, high, _ = config.SETTINGS_LIMITS[name]
-    return Field(ge=low, le=high)
+    if default is None:
+        return Field(ge=low, le=high)
+    return Field(default=default, ge=low, le=high)
 
 
 def _check_step(value: float, name: str, field: str) -> None:
     step = config.SETTINGS_LIMITS[name][2]
     if abs(round(value / step) * step - value) > 1e-6:
-        raise ValueError(f"{field} skal angives i trin på {step:g} °C (fik {value:g}).")
+        unit = "K" if name.startswith("setpoint_offset") else "°C"
+        raise ValueError(f"{field} skal angives i trin på {step:g} {unit} (fik {value:g}).")
 
 
 class RoomSettings(BaseModel):
@@ -59,6 +67,12 @@ class RoomSettings(BaseModel):
     comfort_min: float = _limit("setpoint")
     comfort_max: float = _limit("setpoint")
     hysteresis: float = _limit("hysteresis")
+    setpoint_offset: float = _limit("setpoint_offset", 0.0)
+    setpoint_offset_range: float = _limit("setpoint_offset_range", 3.0)
+    bathroom_setpoint: float = _limit("bathroom_setpoint", 22.0)
+    bathroom_standby_setpoint: float = _limit("bathroom_standby", 18.0)
+    bathroom_hysteresis: float = _limit("hysteresis", 2.0)
+    floor_heating_enabled: bool = True
 
     @model_validator(mode="after")
     def check_relations(self) -> "RoomSettings":
@@ -71,6 +85,11 @@ class RoomSettings(BaseModel):
             ("standby_heating_setpoint", "standby_heating", "Standby varme"),
             ("standby_cooling_setpoint", "standby_cooling", "Standby køl"),
             ("hysteresis", "hysteresis", "Hysterese"),
+            ("setpoint_offset", "setpoint_offset", "Setpunktsstiller"),
+            ("setpoint_offset_range", "setpoint_offset_range", "Setpunktsstillerens område"),
+            ("bathroom_setpoint", "bathroom_setpoint", "Badeværelse setpunkt"),
+            ("bathroom_standby_setpoint", "bathroom_standby", "Badeværelse standby"),
+            ("bathroom_hysteresis", "hysteresis", "Badeværelse hysterese"),
         ]:
             _check_step(getattr(self, field), name, label)
 
@@ -90,6 +109,13 @@ class RoomSettings(BaseModel):
             raise ValueError("Standby varme skal være lavere end varmesetpunktet.")
         if self.standby_cooling_setpoint <= self.cooling_setpoint:
             raise ValueError("Standby køl skal være højere end kølesetpunktet.")
+        if abs(self.setpoint_offset) > self.setpoint_offset_range + 1e-9:
+            raise ValueError(
+                f"Setpunktsstilleren må højst flytte ±{self.setpoint_offset_range:g} K "
+                f"(fik {self.setpoint_offset:+g} K)."
+            )
+        if self.bathroom_standby_setpoint >= self.bathroom_setpoint:
+            raise ValueError("Badeværelsets standby-setpunkt skal være lavere end dets setpunkt.")
         return self
 
     @classmethod
@@ -123,6 +149,12 @@ class RoomSettingsUpdate(BaseModel):
     comfort_min: Optional[float] = None
     comfort_max: Optional[float] = None
     hysteresis: Optional[float] = None
+    setpoint_offset: Optional[float] = None
+    setpoint_offset_range: Optional[float] = None
+    bathroom_setpoint: Optional[float] = None
+    bathroom_standby_setpoint: Optional[float] = None
+    bathroom_hysteresis: Optional[float] = None
+    floor_heating_enabled: Optional[bool] = None
 
     def merged(self, current: RoomSettings) -> RoomSettings:
         data = current.model_dump()
@@ -154,6 +186,13 @@ def apply_settings(
     s = settings
     recommended = min(max(recommended, s.comfort_min), s.comfort_max)
     note = ""
+    if s.setpoint_offset:
+        # Setpunktsstilleren flytter det beregnede setpunkt, men aldrig forbi varme-/kølegrænsen
+        recommended = min(max(recommended + s.setpoint_offset, s.heating_setpoint), s.cooling_setpoint)
+    # Er setpunktet flyttet, så handlingen ikke længere giver mening, holdes temperaturen i stedet
+    # (fx: modellen ville køle mod 18,5 °C, men komfortgrænsen siger mindst 20 °C).
+    if (action == "cool" and reading <= recommended) or (action == "heat" and reading >= recommended):
+        action = "maintain"
 
     if s.standby_enabled and not occupied:
         # Standby: kun varme/køl uden for standby-grænserne; ellers slukket.
@@ -209,6 +248,26 @@ def ventilation_on(settings: RoomSettings, occupied: bool) -> bool:
     if settings.ventilation == "auto":
         return occupied
     return settings.ventilation == "on"
+
+
+def bathroom_target(settings: RoomSettings, occupied: bool) -> float:
+    """Badeværelsets setpunkt lige nu: komfort, eller standby i et ledigt værelse."""
+    if settings.standby_enabled and not occupied:
+        return settings.bathroom_standby_setpoint
+    return settings.bathroom_setpoint
+
+
+def floor_heating_should_run(settings: RoomSettings, temp: float, occupied: bool, running: bool) -> bool:
+    """Termostat med hysterese: tænd under setpunkt − h/2, sluk over setpunkt + h/2."""
+    if not settings.floor_heating_enabled:
+        return False
+    target = bathroom_target(settings, occupied)
+    half = settings.bathroom_hysteresis / 2
+    if temp < target - half:
+        return True
+    if temp > target + half:
+        return False
+    return running
 
 
 def limits() -> dict:

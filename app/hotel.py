@@ -30,7 +30,7 @@ from app.agent import WindowAgent
 from app.notifier import notifier
 from app.room_settings import (
     FAN_LABELS, FAN_RATE, RoomSettings, RoomSettingsUpdate, apply_settings, climate_mode,
-    effective_fan, ventilation_on,
+    effective_fan, ventilation_on, bathroom_target, floor_heating_should_run,
 )
 from app.logging_config import get_logger
 from app.schemas import TemperatureInput
@@ -44,6 +44,11 @@ KWH_PER_DEGREE = 0.3     # Simuleret energiforbrug: kWh pr. °C anlægget flytte
 WINDOW_LOSS = 0.08       # Varmetab gennem et åbent vindue pr. tick
 VENTILATION_LOSS = 0.004 # Ekstra luftskifte, når ventilationen kører
 VENTILATION_KWH = 0.02   # Simuleret energi til ventilation pr. tick
+BATH_COUPLING = 0.08     # Hvor hurtigt badeværelset nærmer sig værelsets temperatur pr. tick
+FLOOR_HEAT_RATE = 0.35   # °C gulvvarmen kan hæve badeværelset pr. tick
+FLOOR_HEAT_KWH = 0.12    # Simuleret energi til gulvvarme pr. tick
+FAN_STEP = {"off": 0, "low": 1, "medium": 2, "high": 3}
+FAN_PERCENT = {"off": 0, "low": 40, "medium": 75, "high": 100}
 # Tilfældige vindueshændelser (pr. tick pr. værelse)
 P_WINDOW_OPEN = 0.0006   # Gæst åbner vinduet (kun optagne værelser, kl. 7-22)
 P_WINDOW_CLOSE = 0.12    # Et åbent vindue lukkes igen (i snit efter ca. 1½ time)
@@ -118,6 +123,10 @@ class Room:
     settings: Optional[RoomSettings] = None  # Systemcenterets indstillinger
     climate_mode: str = "standby"      # heating, cooling, standby eller off
     fan: str = "low"                   # Fan-trin i brug lige nu
+    hvac_power: float = 0.0            # Seneste effekt fra anlægget (°C pr. tick, + varme, − køl)
+    ventilation_running: bool = False  # Kører ventilationen (spjæld åbne) lige nu
+    bath_temp: float = 22.0            # Badeværelsets temperatur (simuleret)
+    floor_heating_on: bool = False     # Gulvvarmen i badeværelset
 
     @property
     def window_sensor(self) -> Optional[str]:
@@ -161,6 +170,7 @@ class Room:
             history=[start],
             setpoint_history=[target],
             settings=RoomSettings.defaults_for(target),
+            bath_temp=round(start + rng.uniform(0.0, 1.5), 1),
         )
 
 
@@ -247,6 +257,7 @@ class Hotel:
             loss = WINDOW_LOSS * (outdoor - room.true_temp)
         # Ventilationen sættes også på pause ved manuel kontrol eller agent-pause
         vent_on = ventilation_on(room.settings, room.occupied) and not (room.locked or room.agent_paused)
+        room.ventilation_running = vent_on
         if vent_on:
             loss += VENTILATION_LOSS * (outdoor - room.true_temp)
             room.energy_kwh += VENTILATION_KWH
@@ -260,9 +271,10 @@ class Hotel:
         elif room.agent_paused:
             hvac = 0.0  # Agenten har sat A/C på pause (vindue åbent)
         elif room.action == "heat":
-            hvac = max(0.0, min(rate, gap + 0.2))
+            # Anlægget dækker også varmetabet, så det ikke går i stå tæt på målet (fx i standby)
+            hvac = max(0.0, min(rate, gap + 0.2) - min(0.0, passive))
         elif room.action == "cool":
-            hvac = min(0.0, max(-rate, gap - 0.2))
+            hvac = min(0.0, max(-rate, gap - 0.2) - max(0.0, passive))
         elif room.action == "off":
             hvac = 0.0  # Slukket for at spare energi
         else:
@@ -276,8 +288,21 @@ class Hotel:
 
         if room.locked or room.agent_paused or room.action in ("off", "manual_review"):
             room.fan = "off"  # Ventilatoren står stille, når anlægget er slukket
+        room.hvac_power = hvac
         room.true_temp = round(room.true_temp + passive + hvac, 2)
         room.energy_kwh += abs(hvac) * KWH_PER_DEGREE
+        self._update_bathroom(room, outdoor)
+
+    def _update_bathroom(self, room: Room, outdoor: float) -> None:
+        """Badeværelset: følger værelsets temperatur og har egen gulvvarme med hysterese."""
+        room.floor_heating_on = not room.locked and floor_heating_should_run(
+            room.settings, room.bath_temp, room.occupied, room.floor_heating_on
+        )
+        change = BATH_COUPLING * (room.true_temp - room.bath_temp) + 0.002 * (outdoor - room.bath_temp)
+        if room.floor_heating_on:
+            change += FLOOR_HEAT_RATE
+            room.energy_kwh += FLOOR_HEAT_KWH
+        room.bath_temp = round(room.bath_temp + change, 2)
 
     def _read_sensor(self, room: Room) -> None:
         noise = self.rng.uniform(-0.05, 0.05)
@@ -308,6 +333,10 @@ class Hotel:
         if forecast is None:
             forecast = self.forecast()
         recent = room.history[-(RECENT_READINGS + 1):-1]
+        if room.hvac_active_ticks:
+            # Ved "ingen reaktion" må kun målinger fra den periode, anlægget har kørt, tælle med.
+            # Ellers kan fx en stigning før kølingen startede ligne, at kølingen ikke virker.
+            recent = recent[-room.hvac_active_ticks:]
         hvac_mode = room.action if room.action in ("heat", "cool") else None
         return TemperatureInput(
             room_temperature=room.reading,
@@ -528,6 +557,45 @@ class Hotel:
             "fan": FAN_LABELS[room.fan] + (" (auto)" if room.settings.fan_speed == "auto" else ""),
         }
 
+    def schematic(self, room: Room) -> dict:
+        """Tal til værelsesskemaet: spjæld, ventilator, ventiler og badeværelse (alt simuleret)."""
+        max_rate = max(FAN_RATE.values())
+        heat_valve = round(min(100.0, max(0.0, room.hvac_power) / max_rate * 100))
+        cool_valve = round(min(100.0, max(0.0, -room.hvac_power) / max_rate * 100))
+        s = room.settings
+        if not s.floor_heating_enabled:
+            floor = "Slået fra"
+        elif room.locked:
+            floor = "Spærret (manuel kontrol)"
+        else:
+            floor = "Indkoblet" if room.floor_heating_on else "Udkoblet"
+        return {
+            "supply_damper": "Åben" if room.ventilation_running else "Lukket",
+            "exhaust_damper": "Åben" if room.ventilation_running else "Lukket",
+            "fan_step": FAN_STEP[room.fan],
+            "fan_percent": FAN_PERCENT[room.fan],
+            "fan_mode": "Auto" if s.fan_speed == "auto" else "Manuel",
+            "heating_valve": heat_valve,
+            "cooling_valve": cool_valve,
+            "bathroom": {
+                "temperature": round(room.bath_temp, 1),
+                "setpoint": bathroom_target(s, room.occupied),
+                "hysteresis": s.bathroom_hysteresis,
+                "floor_heating": floor,
+                "floor_heating_on": room.floor_heating_on,
+            },
+        }
+
+    def room_status(self, room: Room) -> str:
+        """Værelsets status til bundlinjen: komfort, standby, pause eller manuel kontrol."""
+        if room.locked:
+            return "Manuel kontrol"
+        if room.agent_paused:
+            return "Pause (vindue åbent)"
+        if room.occupied or not room.settings.standby_enabled:
+            return "Komfort"
+        return "Standby"
+
     def comfort_status(self, room: Room) -> str:
         s = room.settings
         if room.reading < s.comfort_min:
@@ -604,6 +672,8 @@ class Hotel:
                 "climate_mode": r.climate_mode,
                 "devices": self.device_status(r),
                 "comfort": self.comfort_status(r),
+                "schematic": self.schematic(r),
+                "room_status": self.room_status(r),
                 "settings": r.settings.model_dump(),
                 "active_alerts": [
                     a.__dict__ for a in reversed(self.alerts) if a.room == r.number and not a.acknowledged

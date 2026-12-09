@@ -174,7 +174,7 @@
     const scrollTop = modal.querySelector(".sc-body")?.scrollTop || 0;
 
     const alarms = room.active_alerts || [];
-    const [modeLabel, modeClass] = MODE[room.climate_mode] || MODE.off;
+    const [modeLabel, modeClass] = modeInfo();
     modal.innerHTML = `
       <div class="sc-box">
         <header class="sc-head">
@@ -212,6 +212,12 @@
     if (body) body.scrollTop = scrollTop;
   }
 
+  // "standby" dækker også "hold temperaturen". I et booket værelse kaldes det komfort.
+  function modeInfo() {
+    if (room.climate_mode === "standby" && room.room_status === "Komfort") return ["Komfort (holder)", "standby"];
+    return MODE[room.climate_mode] || MODE.off;
+  }
+
   function renderMessage() {
     if (message && message.kind === "error") {
       return `<b>${esc(message.text)}</b><ul>${(message.errors || []).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`;
@@ -237,6 +243,19 @@
     const alarms = room.active_alerts || [];
     return `
       ${alarms.length ? `<div class="sc-alarms">${alarms.map(alarmHtml).join("")}</div>` : ""}
+      <section class="sc-panel" aria-label="Værelsesskema">
+        <div class="sc-schematic-wrap">${schematic()}</div>
+        <div class="sc-charts">
+          ${modeChart("Temperaturregulering værelse", roomChartData())}
+          ${modeChart("Temperaturregulering badeværelse", bathChartData())}
+        </div>
+        <div class="sc-bar">
+          <div><span>Anlæg</span><strong>Simuleret (intet CTS)</strong></div>
+          <div><span>Rum nr.</span><strong>${esc(room.number)}</strong></div>
+          <div><span>Booking status</span><strong>${room.occupied ? "Booket" : "Ledig"}</strong></div>
+          <div><span>Værelse status</span><strong>${esc(room.room_status)}</strong></div>
+        </div>
+      </section>
       <div class="sc-grid">
         ${tile("Beregnet setpunkt", deg(room.recommended), "Fra ML-modellen, holdt inden for komfortområdet")}
         ${tile("Ønsket setpunkt", deg(saved.desired_setpoint), "Det, værelset er indstillet til")}
@@ -257,9 +276,167 @@
       </div>
       <p class="sc-help">Agenten reagerer selv i næste simuleringsskridt. Åbnes vinduet, mens A/C'en kører,
         sættes A/C på pause. Når vinduet lukkes, genoptages styringen efter
-        ${window.dashboardState?.agent?.resume_delay_minutes ?? 30} min (kan ændres i topmenuen).</p>
-      <h3>Temperaturskala</h3>
-      ${scale(saved)}`;
+        ${window.dashboardState?.agent?.resume_delay_minutes ?? 30} min (kan ændres i topmenuen).</p>`;
+  }
+
+  // --- Værelsesskema (inspireret af et CTS-billede, men alt er simuleret) --------------
+
+  function schematic() {
+    const sc = room.schematic;
+    const bath = sc.bathroom;
+    const ventOpen = sc.supply_damper === "Åben";
+    const fanOn = sc.fan_step > 0;
+    const k = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} K`;
+    const damper = (x, y, label) => `
+      <g class="damper ${ventOpen ? "open" : "closed"}">
+        <rect x="${x}" y="${y - 13}" width="60" height="26" rx="2" />
+        <line x1="${x + 6}" y1="${ventOpen ? y - 10 : y}" x2="${x + 54}" y2="${ventOpen ? y + 10 : y}" />
+        <circle cx="${x + 30}" cy="${y}" r="4" />
+        <text x="${x + 30}" y="${y - 20}" text-anchor="middle">${label}: ${esc(sc.supply_damper)}</text>
+      </g>`;
+    const valve = (x, pct, cls) => `
+      <g class="valve ${cls}">
+        <line class="pipe" x1="${x - 6}" y1="22" x2="${x - 6}" y2="112" />
+        <line class="pipe" x1="${x + 6}" y1="22" x2="${x + 6}" y2="112" />
+        <polygon points="${x - 9},50 ${x + 9},50 ${x - 9},66 ${x + 9},66" />
+        <circle class="m" cx="${x + 15}" cy="58" r="7" /><text class="mt" x="${x + 15}" y="61" text-anchor="middle">M</text>
+        <text class="pct" x="${x}" y="16" text-anchor="middle">${pct} %</text>
+      </g>`;
+    const win = room.window; // open, closed, fault
+    return `
+      <svg class="sc-schematic" viewBox="0 0 640 410" role="img"
+           aria-label="Værelsesskema: ventilation, ventiler, vindue og badeværelse">
+        <rect class="room-bg" x="0" y="0" width="640" height="410" />
+        <!-- Indblæsning (øverst) og udsugning -->
+        <path class="duct" d="M18 50 H392 Q404 50 404 62 V120" />
+        <path class="duct" d="M330 160 V104 Q330 96 322 96 H40" />
+        <polygon class="arrow" points="20,96 42,86 42,106" />
+        <polygon class="arrow" points="394,206 414,206 404,224" />
+        ${damper(120, 50, "Indblæsning")}
+        ${damper(120, 96, "Udsugning")}
+        <!-- Ventilator + køle-/varmeflade -->
+        <rect class="unit" x="372" y="120" width="190" height="64" rx="3" />
+        <circle class="fan ${fanOn ? "on" : ""}" cx="404" cy="152" r="22" />
+        <polygon class="fan-tri" points="390,142 418,142 404,166" />
+        <rect class="coil cool" x="448" y="130" width="40" height="44" /><text class="coil-t" x="468" y="146" text-anchor="middle">−</text>
+        <rect class="coil heat" x="508" y="130" width="40" height="44" /><text class="coil-t" x="528" y="146" text-anchor="middle">+</text>
+        ${valve(468, sc.cooling_valve, "cool")}
+        ${valve(528, sc.heating_valve, "heat")}
+        <path class="duct thin" d="M404 184 V204" />
+        <text class="lbl" x="300" y="138" text-anchor="end">Ventilator trin: ${sc.fan_step}</text>
+        <text class="lbl" x="300" y="158" text-anchor="end">${sc.fan_percent} %</text>
+        <text class="lbl" x="300" y="178" text-anchor="end">${esc(sc.fan_mode)}</text>
+        <text class="lbl small" x="468" y="200" text-anchor="middle">Køl</text>
+        <text class="lbl small" x="528" y="200" text-anchor="middle">Varme</text>
+        <!-- Værelset -->
+        <text class="magenta" x="345" y="252" text-anchor="middle">Setpunktsstiller: ${k(saved.setpoint_offset)}</text>
+        <text class="magenta" x="345" y="274" text-anchor="middle">Kalkuleret setpunkt: ${Number(room.recommended).toFixed(1)} °C</text>
+        <text class="lbl" x="345" y="296" text-anchor="middle">Aktuel temperatur: ${Number(room.temperature).toFixed(1)} °C</text>
+        <rect class="thermostat" x="326" y="310" width="38" height="44" rx="4" />
+        <text class="blue" x="345" y="380" text-anchor="middle">Setpunktsstiller +/-: ${Number(saved.setpoint_offset_range).toFixed(1)} K</text>
+        <!-- Vindue -->
+        <g class="window ${win}">
+          <rect class="frame" x="530" y="250" width="80" height="80" />
+          ${win === "open"
+            ? '<polygon class="pane" points="534,254 606,262 606,322 534,326" /><line class="sash" x1="570" y1="258" x2="570" y2="324" />'
+            : '<rect class="pane" x="534" y="254" width="72" height="72" /><line class="sash" x1="570" y1="254" x2="570" y2="326" /><line class="sash" x1="534" y1="290" x2="606" y2="290" />'}
+          <text class="lbl" x="570" y="352" text-anchor="middle">Vindue: ${WINDOW[win]}</text>
+        </g>
+        <!-- Badeværelse -->
+        <g class="bath">
+          <rect class="bath-box" x="14" y="196" width="196" height="204" />
+          <rect class="bath-wall" x="196" y="196" width="14" height="204" />
+          <text class="lbl u" x="104" y="220" text-anchor="middle">Badeværelse</text>
+          <text class="magenta small" x="104" y="244" text-anchor="middle">Kalkuleret setpunkt: ${Number(bath.setpoint).toFixed(1)} °C</text>
+          <text class="lbl small" x="104" y="264" text-anchor="middle">Aktuel temperatur: ${Number(bath.temperature).toFixed(1)} °C</text>
+          <text class="blue small" x="104" y="290" text-anchor="middle">Hysterese: ${Number(bath.hysteresis).toFixed(1)} °C</text>
+          <text class="lbl small" x="104" y="326" text-anchor="middle">Gulvvarme: ${esc(bath.floor_heating)}</text>
+          <g class="radiator ${bath.floor_heating_on ? "on" : ""}">
+            ${Array.from({ length: 8 }, (_, i) => `<rect x="${58 + i * 12}" y="340" width="8" height="46" rx="4" />`).join("")}
+          </g>
+        </g>
+      </svg>`;
+  }
+
+  // Klimamode-graf: varme- (rød) og kølelinjer (blå) med komfort- og standbyområde
+  function roomChartData() {
+    const s = saved;
+    const standby = s.standby_enabled && !room.occupied;
+    const MODE_TXT = { heating: "Varme mode", cooling: "Køle mode", standby: "Standby mode", off: "Slukket" };
+    return {
+      mode: modeInfo()[0] === "Komfort (holder)" ? "Komfort mode" : MODE_TXT[room.climate_mode] || "Slukket",
+      heat: [s.standby_heating_setpoint, s.heating_setpoint],
+      cool: [s.cooling_setpoint, s.standby_cooling_setpoint],
+      standby, setpoint: room.recommended, now: room.temperature,
+    };
+  }
+
+  function bathChartData() {
+    const s = saved;
+    const b = room.schematic.bathroom;
+    return {
+      mode: b.floor_heating_on ? "Gulvvarme indkoblet" : "Gulvvarme udkoblet",
+      heat: [s.bathroom_standby_setpoint, s.bathroom_setpoint],
+      cool: null,
+      standby: s.standby_enabled && !room.occupied, setpoint: b.setpoint, now: b.temperature,
+    };
+  }
+
+  function modeChart(title, c) {
+    // Faste x-positioner (som i et CTS-billede), så tallene altid kan læses
+    const X = { sh: 70, h: 125, c: 235, sc: 290 };
+    const base = 138;
+    const pts = c.cool ? [[c.heat[0], X.sh], [c.heat[1], X.h], [c.cool[0], X.c], [c.cool[1], X.sc]]
+      : [[c.heat[0], X.sh], [c.heat[1], X.h], [c.heat[1] + 3, 200]];
+    const xOf = (t) => { // stykkevis lineær placering af en temperatur
+      if (t <= pts[0][0]) return Math.max(20, pts[0][1] - (pts[0][0] - t) * 12);
+      for (let i = 1; i < pts.length; i++) {
+        if (t <= pts[i][0]) {
+          const [t0, x0] = pts[i - 1], [t1, x1] = pts[i];
+          return x0 + ((t - t0) / Math.max(0.1, t1 - t0)) * (x1 - x0);
+        }
+      }
+      const [tl, xl] = pts[pts.length - 1];
+      return Math.min(340, xl + (t - tl) * 12);
+    };
+    const line = (x, cls, active, dir) => `<line class="cl ${cls} ${active ? "active" : ""}"
+      x1="${x + dir * 42}" y1="${base - 72}" x2="${x}" y2="${base}" />`;
+    const v = (t) => `${Number(t).toFixed(1)} °C`;
+    const comfortActive = !c.standby;
+    return `
+      <figure class="sc-mode">
+        <figcaption>${title}</figcaption>
+        <svg viewBox="0 0 360 256" role="img" aria-label="${title}">
+          <defs><marker id="scA" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8"
+            orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#1d2433" stroke-width="1.5" /></marker></defs>
+          <text class="mode-h" x="180" y="14" text-anchor="middle">Klima mode:</text>
+          <text class="mode-v" x="180" y="32" text-anchor="middle">${esc(c.mode)}</text>
+          ${line(X.sh, "heat", !comfortActive, -1)}${line(X.h, "heat", comfortActive, -1)}
+          ${c.cool ? line(X.c, "cool", comfortActive, 1) + line(X.sc, "cool", !comfortActive, 1) : ""}
+          <line class="sp" x1="${xOf(c.setpoint)}" y1="${base - 62}" x2="${xOf(c.setpoint)}" y2="${base}" />
+          <line class="base" x1="10" y1="${base}" x2="350" y2="${base}" />
+          <polygon class="now" points="${xOf(c.now) - 6},${base - 12} ${xOf(c.now) + 6},${base - 12} ${xOf(c.now)},${base}" />
+          <text class="now-t" x="${xOf(c.now)}" y="${base - 16}" text-anchor="middle">Nu ${Number(c.now).toFixed(1)}°</text>
+          ${[X.sh, X.h].concat(c.cool ? [X.c, X.sc] : []).map((x) => `<line class="dot" x1="${x}" y1="${base}" x2="${x}" y2="${x === X.sh || x === X.sc ? base + 72 : base + 26}" />`).join("")}
+          ${c.cool
+            ? `<line class="arr" x1="${X.h + 4}" y1="${base + 18}" x2="${X.c - 4}" y2="${base + 18}" marker-start="url(#scA)" marker-end="url(#scA)" />
+               <text class="arr-t ${comfortActive ? "active" : ""}" x="180" y="${base + 14}" text-anchor="middle">Komfort</text>
+               <text class="val" x="${X.h}" y="${base + 42}" text-anchor="middle">${v(c.heat[1])}</text>
+               <text class="val" x="${X.c}" y="${base + 42}" text-anchor="middle">${v(c.cool[0])}</text>
+               <line class="arr" x1="${X.sh + 4}" y1="${base + 64}" x2="${X.sc - 4}" y2="${base + 64}" marker-start="url(#scA)" marker-end="url(#scA)" />
+               <text class="arr-t ${comfortActive ? "" : "active"}" x="180" y="${base + 60}" text-anchor="middle">Standby</text>
+               <text class="val" x="${X.sh}" y="${base + 88}" text-anchor="middle">${v(c.heat[0])}</text>
+               <text class="val" x="${X.sc}" y="${base + 88}" text-anchor="middle">${v(c.cool[1])}</text>`
+            : `<line class="arr" x1="${X.h + 4}" y1="${base + 18}" x2="${X.h + 50}" y2="${base + 18}" marker-start="url(#scA)" />
+               <text class="arr-t ${comfortActive ? "active" : ""}" x="${X.h + 56}" y="${base + 22}">Komfort</text>
+               <text class="val" x="${X.h}" y="${base + 42}" text-anchor="middle">${v(c.heat[1])}</text>
+               <line class="arr" x1="${X.sh + 4}" y1="${base + 64}" x2="${X.h + 50}" y2="${base + 64}" marker-start="url(#scA)" />
+               <text class="arr-t ${comfortActive ? "" : "active"}" x="${X.h + 56}" y="${base + 68}">Standby</text>
+               <text class="val" x="${X.sh}" y="${base + 88}" text-anchor="middle">${v(c.heat[0])}</text>`}
+          <text class="lbl-h" x="${X.sh - 20}" y="${base - 78}" text-anchor="middle">Varme</text>
+          ${c.cool ? `<text class="lbl-c" x="${X.sc + 20}" y="${base - 78}" text-anchor="middle">Køl</text>` : ""}
+        </svg>
+      </figure>`;
   }
 
   function climateTab() {
@@ -275,6 +452,15 @@
         ${numberField("cooling_setpoint", "Kølesetpunkt", "setpoint", "Kommer temperaturen over dette plus hysteresen, køles der altid.", !draft.cooling_enabled)}
       </div>
       ${numberField("hysteresis", "Hysterese", "hysteresis", "Hvor langt temperaturen skal væk fra setpunktet, før anlægget skifter mellem varme, køling og at holde temperaturen. Større værdi = færre skift.")}
+      <div class="sc-group">
+        <h3>Setpunktsstiller (gæstens justering)</h3>
+        <p class="sc-help">Gæsten kan skrue lidt op eller ned på værelsets panel. Justeringen lægges oven i det beregnede setpunkt, men aldrig forbi varme- og kølesetpunktet.</p>
+        <div class="sc-two">
+          ${numberField("setpoint_offset", "Setpunktsstiller", { min: -draft.setpoint_offset_range, max: draft.setpoint_offset_range, step: limits.setpoint_offset.step }, "Aktuel justering.", false, "K")}
+          ${numberField("setpoint_offset_range", "Tilladt område (±)", "setpoint_offset_range", "Hvor meget gæsten må justere.", false, "K")}
+        </div>
+      </div>
+      <h3>Temperaturskala</h3>
       ${scale(draft, true)}`;
   }
 
@@ -305,7 +491,16 @@
         ${numberField("standby_heating_setpoint", "Standby varme (laveste)", "standby_heating", "Varm op, hvis det bliver koldere end dette.", !draft.standby_enabled)}
         ${numberField("standby_cooling_setpoint", "Standby køl (højeste)", "standby_cooling", "Køl ned, hvis det bliver varmere end dette.", !draft.standby_enabled)}
       </div>
-      ${scale(draft, true)}`;
+      ${scale(draft, true)}
+      <div class="sc-group">
+        ${toggle("floor_heating_enabled", "Badeværelse: gulvvarme", "Tændt", "Slukket")}
+        <p class="sc-help">Badeværelset har sit eget setpunkt. Gulvvarmen tænder under setpunkt − hysterese/2 og slukker over setpunkt + hysterese/2. I standby bruges standby-setpunktet.</p>
+        <div class="sc-two">
+          ${numberField("bathroom_setpoint", "Setpunkt (komfort)", "bathroom_setpoint", "Badeværelsets temperatur, når værelset er booket.", !draft.floor_heating_enabled)}
+          ${numberField("bathroom_standby_setpoint", "Setpunkt (standby)", "bathroom_standby", "Bruges, når værelset er ledigt.", !draft.floor_heating_enabled)}
+        </div>
+        ${numberField("bathroom_hysteresis", "Hysterese (badeværelse)", "hysteresis", "Større værdi = gulvvarmen tænder og slukker sjældnere.", !draft.floor_heating_enabled)}
+      </div>`;
   }
 
   function logTab() {
@@ -336,8 +531,8 @@
       <button data-ack="${a.id}">Kvittér</button></div>`;
   }
 
-  function numberField(key, label, limitKey, help, disabled = false) {
-    const l = limits[limitKey];
+  function numberField(key, label, limitKey, help, disabled = false, unit = "°C") {
+    const l = typeof limitKey === "string" ? limits[limitKey] : limitKey;
     return `
       <div class="sc-field ${disabled ? "disabled" : ""}">
         <label for="sc-${key}">${label}</label>
@@ -345,10 +540,10 @@
           <button type="button" data-step="${key}" data-dir="-1" aria-label="${label} ned" ${disabled ? "disabled" : ""}>−</button>
           <input id="sc-${key}" type="number" data-key="${key}" value="${draft[key]}"
                  min="${l.min}" max="${l.max}" step="${l.step}" ${disabled ? "disabled" : ""}>
-          <span class="unit">°C</span>
+          <span class="unit">${unit}</span>
           <button type="button" data-step="${key}" data-dir="1" aria-label="${label} op" ${disabled ? "disabled" : ""}>+</button>
         </div>
-        <small>${help} (${l.min}–${l.max} °C, trin ${l.step})</small>
+        <small>${help} (${l.min}–${l.max} ${unit}, trin ${l.step})</small>
       </div>`;
   }
 

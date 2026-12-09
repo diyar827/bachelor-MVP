@@ -250,7 +250,11 @@ FIELD_LABELS = {
     "cooling_setpoint": "Kølesetpunkt", "comfort_min": "Komfort min", "comfort_max": "Komfort max",
     "standby_heating_setpoint": "Standby varme", "standby_cooling_setpoint": "Standby køl",
     "hysteresis": "Hysterese", "fan_speed": "Fan speed", "ventilation": "Ventilation",
+    "setpoint_offset": "Setpunktsstiller", "setpoint_offset_range": "Setpunktsstillerens område",
+    "bathroom_setpoint": "Badeværelse setpunkt", "bathroom_standby_setpoint": "Badeværelse standby",
+    "bathroom_hysteresis": "Badeværelse hysterese",
 }
+K_FIELDS = {"setpoint_offset", "setpoint_offset_range"}  # Angives i K (kelvin), ikke °C
 
 
 def _danish_errors(exc: ValidationError) -> list:
@@ -258,10 +262,11 @@ def _danish_errors(exc: ValidationError) -> list:
     for err in exc.errors():
         field = FIELD_LABELS.get(str(err["loc"][0]), str(err["loc"][0])) if err["loc"] else ""
         msg = err["msg"].replace("Value error, ", "")
+        unit = "K" if err["loc"] and str(err["loc"][0]) in K_FIELDS else "°C"
         if err["type"] == "greater_than_equal":
-            msg = f"{field} skal være mindst {err['ctx']['ge']:g} °C."
+            msg = f"{field} skal være mindst {err['ctx']['ge']:g} {unit}."
         elif err["type"] == "less_than_equal":
-            msg = f"{field} må højst være {err['ctx']['le']:g} °C."
+            msg = f"{field} må højst være {err['ctx']['le']:g} {unit}."
         elif field and not msg.startswith(field):
             msg = f"{field}: {msg}"
         messages.append(msg)
