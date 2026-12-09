@@ -49,6 +49,11 @@ class TemperatureInput(BaseModel):
         None, description="Hvad anlægget aktuelt gør (heat/cool), hvis det er aktivt"
     )
     window_open: bool = Field(False, description="Er vinduet åbent? (vindues-sensor)")
+    tolerance: Optional[float] = Field(
+        None, ge=0.1, le=5.0,
+        description="Hysterese i °C: hvor langt fra setpunktet før der skiftes handling "
+        "(standard ±1 °C)",
+    )
     decision_model: DecisionModel = Field(
         "rules",
         description="Hvilken model der bestemmer handlingen: 'rules' (regelbaseret) "

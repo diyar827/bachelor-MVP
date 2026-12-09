@@ -42,6 +42,7 @@ def decide(
     forecast: Optional[List[float]] = None,
     occupied: bool = True,
     window_open: bool = False,
+    tolerance: Optional[float] = None,
 ) -> ControlDecision:
     """Beslut om der skal køles, varmes, holdes uændret eller slukkes."""
     if window_open:
@@ -50,7 +51,8 @@ def decide(
             "off", 0.0,
             "Vinduet er åbent, så varme og køling slukkes for at spare energi.",
         )
-    tolerance = config.TOLERANCE if occupied else config.UNOCCUPIED_TOLERANCE
+    if tolerance is None:
+        tolerance = config.TOLERANCE if occupied else config.UNOCCUPIED_TOLERANCE
     diff = room - target                      # + = for varmt, - = for koldt
     trend = forecast_trend(outdoor, forecast)
     warming = trend >= config.FORECAST_TREND_THRESHOLD
@@ -92,5 +94,5 @@ def decide(
         )
     return ControlDecision(
         "maintain", 0.0,
-        f"Temperaturen er inden for ±{tolerance:.0f} °C af den anbefalede temperatur.",
+        f"Temperaturen er inden for ±{tolerance:g} °C af den anbefalede temperatur.",
     )
