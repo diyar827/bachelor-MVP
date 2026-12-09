@@ -131,6 +131,18 @@ const VIEW_FILTERS = {
 };
 
 function renderRooms() {
+  // Bevar tastaturfokus på det samme værelse, selv om listen tegnes igen hvert sekund
+  const focused = document.activeElement && document.activeElement.closest
+    ? document.activeElement.closest("#floors [data-room]") : null;
+  const focusedRoom = focused ? focused.dataset.room : null;
+  renderRoomTiles();
+  if (focusedRoom) {
+    const again = document.querySelector(`#floors [data-room="${CSS.escape(focusedRoom)}"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
+}
+
+function renderRoomTiles() {
   const floorChoice = $("floorFilter").value;
   const view = VIEW_FILTERS[$("viewFilter").value] || VIEW_FILTERS.all;
   const floors = {};
@@ -152,7 +164,8 @@ function renderRooms() {
       <div class="grid">
         ${rooms.map((r) => `
           <div class="room ${r.status} ${r.occupied ? "" : "vacant"} ${r.number === selected ? "selected" : ""}"
-               data-room="${esc(r.number)}" title="${esc(r.number)}: ${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.scenario ? " · " + esc(r.scenario) : ""}">
+               data-room="${esc(r.number)}" tabindex="0" role="button"
+               aria-label="Værelse ${esc(r.number)}, ${r.temperature.toFixed(1)} grader. Enter: vælg. S: åbn systemcenter." title="${esc(r.number)}: ${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.scenario ? " · " + esc(r.scenario) : ""}">
             ${r.action !== "maintain" ? `<i class="act ${r.action}"></i>` : ""}
             ${r.window !== "closed" ? `<i class="win ${r.window}"></i>` : ""}
             <span class="num">${esc(r.number)}</span>
@@ -261,6 +274,8 @@ function renderDetail() {
       <h2>Værelse ${esc(r.number)}</h2>
       <span class="chip ${r.action}">${ACTION_LABEL[r.action]}</span>
     </div>
+    <button class="primary open-sc" data-open-system-center="${esc(r.number)}">⚙ Åbn systemcenter</button>
+    <p class="label">Tip: højreklik på et værelse, eller vælg det med Tab og tryk S.</p>
     ${chart(r.history, r.setpoint_history, r.target)}
     <div class="legend">
       <span><i style="background:#1d2433"></i>Målt</span>
@@ -366,6 +381,7 @@ function render() {
 async function refresh() {
   try {
     state = await api("/api/state");
+    window.dashboardState = state;
     if (selected && !state.rooms.some((r) => r.number === selected)) selected = null;
     if (!selected && state.rooms.length) selected = state.rooms[0].number;
     detail = selected ? await api(`/api/rooms/${encodeURIComponent(selected)}`) : null;
@@ -391,6 +407,7 @@ document.querySelectorAll("[data-weather]").forEach((b) => {
 });
 
 document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-open-system-center], #scModal, #scMenu")) return;  // systemcenteret
   const room = e.target.closest("[data-room]");
   if (room) { selected = room.dataset.room; refresh(); return; }
   const ack = e.target.closest("[data-ack]");
@@ -398,6 +415,15 @@ document.addEventListener("click", (e) => {
   const sc = e.target.closest("[data-scenario]");
   if (sc && selected) {
     api(`/api/rooms/${encodeURIComponent(selected)}/scenario`, { scenario: sc.dataset.scenario }).then(refresh);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  const room = e.target.closest && e.target.closest("#floors [data-room]");
+  if (room && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    selected = room.dataset.room;
+    refresh();
   }
 });
 
@@ -461,3 +487,9 @@ $("closeTests").onclick = () => $("testDialog").classList.add("hidden");
   $("viewFilter").onchange = render;
   setInterval(refresh, 1000);
 })();
+
+// Systemcenteret (static/system-center.js) kan bede dashboardet om at opdatere og vælge et værelse
+window.dashboard = {
+  refresh,
+  select(number) { selected = number; refresh(); },
+};

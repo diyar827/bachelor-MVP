@@ -181,3 +181,5 @@ button.agent-off { background: #f3f4f7; color: var(--muted); font-weight: 600; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
 #agentCount { background: var(--paused); }
 #agentCount.zero { background: #eef0f4; color: var(--muted); }
+.room:focus-visible { outline: 3px solid #4c7bd9; outline-offset: 1px; }
+button.open-sc { width: 100%; margin: 4px 0 4px; }
