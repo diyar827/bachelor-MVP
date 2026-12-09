@@ -79,7 +79,7 @@ def test_hotel_sends_one_mail_per_new_alert(monkeypatch):
     h = Hotel(["101", "102"])
     for _ in range(6):
         h.step()
-    h.start_room_scenario("101", "open_window")
+    h.set_window("101", True)
     for _ in range(20):
         h.step()
     wait_for(sent, len(h.alerts))

@@ -33,11 +33,15 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 - **Værelser pr. etage** – alle 404 værelser (001–027, 101–154, …, 701–753). Farven viser status:
   gul = advarsel, rød = manuel kontrol. En prik viser, om værelset varmer (orange) eller køler (blå).
   Grå numre er ledige værelser.
-- **Filter** – vælg én etage, eller vis kun værelser med alarm eller aktiv regulering.
-- **Klik på et værelse** – se graf for de seneste 12 timer, anbefalet temperatur, forklaring,
-  og start et scenarie: *Åbent vindue*, *Sensorfejl*, *Anlæg virker ikke*, *Varme sidder fast på fuld*.
-  Et åbent vindue forbliver åbent, indtil du trykker **Luk vinduet**. De andre scenarier kan også
-  stoppes før tid.
+  Lilla felt = A/C sat på pause af agenten. En lille blå firkant = vinduet er åbent
+  (rød/stribet = vinduessensoren fejler).
+- **Filter** – vælg én etage, og vis fx kun *åbne vinduer*, *aktive alarmer* eller *agenthandlinger*.
+- **Agent** – start/stop agenten, vælg hvor længe den venter, før styringen genoptages, og slå
+  *tilfældige vinduer* til/fra. Banneret øverst viser agentens seneste handling.
+- **Klik på et værelse** – se graf for de seneste 12 timer, vindues-, A/C- og agentstatus, agentens
+  seneste handling med forklaring, og knapperne **Åbn/Luk vinduet** og **Simulér sensorfejl (vindue)**.
+  Du kan også starte scenarierne *Sensorfejl*, *Anlæg virker ikke* og *Varme sidder fast på fuld*.
+- **Agentens hændelseslog** – tidspunkt, værelse, hændelse, beslutning, resultat og regel.
 - **Alarmer** – nye anomalier dukker op her. Et værelse i "manuel kontrol" får slukket anlægget,
   indtil du trykker **Kvittér** på dets alarmer. Systemet gør aldrig selv noget risikabelt.
 - **✓ Kør tests** – kører alle automatiske tests og viser resultatet.
@@ -45,14 +49,71 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 ### Forslag til demo
 
 1. Tryk **Start simulering**. Værelserne holder sig omkring deres komforttemperatur.
-2. Klik på et værelse og vælg **Åbent vindue**. Vindues-sensoren melder det, og anlægget slukkes
-   for at spare strøm. Temperaturen falder, og der kommer en alarm om "Meget koldt".
-   Tryk **Luk vinduet**, og værelset varmes op igen.
+2. Klik på et værelse og tryk **Åbn vinduet**. I næste skridt slukker agenten selv A/C (lilla felt),
+   og hændelsen står i hændelsesloggen. Tryk **Luk vinduet**: agenten venter 30 min (simuleret)
+   og genoptager så styringen med en ny anbefaling.
 3. Vælg **Sensorfejl** på et andet værelse. Målingen springer 9 °C, og værelset går straks i
    manuel kontrol.
 4. Tryk **Kvittér** på alarmerne, og værelset overgår til automatisk styring igen.
 5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
 6. Skift **Styring** til *Beslutningstræ (ML)*, klik på et værelse og se træets beslutningssti.
+7. Lad simuleringen køre med *Tilfældige vinduer* slået til, og vælg filteret *Agenthandlinger*.
+
+## Agenten: sluk A/C ved åbent vindue
+
+> **Dette er en simulation.** Agenten, vinduerne, sensorerne og A/C-anlæggene er fiktive.
+> Prototypen er **ikke** forbundet til et rigtigt A/C-, HVAC- eller CTS-anlæg og sender ingen
+> kommandoer ud af programmet.
+
+Agenten (`app/agent.py`) er en selvstændig komponent, der kører **automatisk** i hvert
+simuleringsskridt (10 min), så længe den er startet. Brugeren skal ikke trykke på noget for at
+udløse den. For hvert værelse gør den det samme:
+
+1. **Observér** – læs vinduessensoren og værelsets A/C-status.
+2. **Opdag** – er vinduet blevet åbnet eller lukket, eller melder sensoren fejl?
+3. **Validér** – er sensorværdien gyldig? Er der en aktiv alarm eller manuel kontrol?
+4. **Regler** – anvend faste regler (se nedenfor). Der bruges ingen ML eller LLM til beslutningen.
+5. **Handl** – send en *simuleret* kommando: sæt A/C på pause eller genoptag styringen.
+6. **Verificér** – læs tilstanden igen og tjek, at kommandoen virkede.
+7. **Log** – gem tidspunkt, værelse, hændelse, beslutning, resultat og regel i hændelsesloggen.
+8. **Vis** – dashboardet viser status, seneste handling og alarmer.
+
+### Regler
+
+| Regel | Situation | Agentens handling |
+|---|---|---|
+| R1 | Vindue åbent, A/C tændt, sensor gyldig | Sluk A/C. Status `paused_window_open`. Log og vis i dashboardet. |
+| R2 | Vindue åbent, A/C allerede slukket | Ingen handling (ingen unødige kommandoer). |
+| R3 | Vindue lukket efter en pause | Vent den valgte tid (standard 30 min), hent en ny temperaturanbefaling, og genoptag styringen. |
+| R4 | Vinduessensoren mangler eller melder en ugyldig værdi | Ingen automatisk handling. Opret en advarsel og markér værelset til manuel kontrol. |
+| R5 | Vinduet åbnes igen, mens agenten venter | A/C forbliver slukket, og ventetiden starter forfra (hysterese). A/C tænder og slukker ikke ved hver lille hændelse. |
+| R6 | Aktiv alarm eller manuel kontrol på værelset | Agenten sætter ikke selv en pause i gang og overskriver aldrig alarmen. Den må godt ophæve sin egen pause, når vinduet lukkes. |
+
+**Prioritet:** Anomalier og manuel kontrol (sikkerhed) går forud for agenten, og agenten (drift) går
+forud for ML-styringen. I simuleringen ejes vinduesreglen derfor af agenten: ML-modellerne får ikke
+vinduesstatus fra simuleringen. Stopper du agenten, bliver A/C ved med at køre for åbent vindue, og
+det kan du se på energiforbruget. Når agenten stoppes, ophæves dens egne pauser.
+
+### Sådan simuleres vindueshændelser
+
+- **Manuelt:** Klik på et værelse og brug **Åbn vinduet / Luk vinduet** og
+  **Simulér sensorfejl (vindue) / Reparér vinduessensor**.
+- **Automatisk:** Med **Tilfældige vinduer** slået til åbner "gæster" af og til vinduet i optagne
+  værelser mellem kl. 7 og 22, og vinduerne lukkes igen efter i snit ca. 1½ time.
+- **Via API:** `POST /api/rooms/{nummer}/window` med `{"open": true}` og
+  `POST /api/rooms/{nummer}/window-sensor` med `{"fault": true}`.
+
+### Afprøv agenten
+
+1. Start prototypen med `python3 start.py`.
+2. Tjek, at knappen viser **● Agent kører**.
+3. Klik på et værelse og tryk **Åbn vinduet**, og tryk så **Ét skridt**. Værelset bliver lilla, A/C står
+   som *Pause (agent)*, og hændelsesloggen viser regel R1.
+4. Tryk **Luk vinduet** og derefter **Ét skridt** tre gange. Efter 30 simulerede minutter genoptages
+   styringen (R3).
+5. Tryk **Simulér sensorfejl (vindue)** på et andet værelse og tag ét skridt. Værelset går i manuel
+   kontrol med en advarsel (R4).
+6. Tryk **Agent kører** for at stoppe agenten, og åbn et vindue. Nu sker der ingenting.
 
 ## To ML-modeller: lineær regression og beslutningstræ
 
@@ -73,6 +134,8 @@ sparer strøm. Det har selv lært regler som:
 - Ledigt værelse om natten, og ikke for koldt → sluk.
 
 Den regelbaserede styring har også fået reglen "vindue åbent → sluk", så de to kan sammenlignes.
+Det gælder, når man kalder API'et med `window_open`. I hotel-simuleringen er det agenten, der
+håndterer vinduerne (se ovenfor).
 
 **I dashboardet:**
 - Vælg under **Styring**, om det er de *regelbaserede* regler eller *beslutningstræet*, der
@@ -148,7 +211,8 @@ app/
   tree_model.py      Del 3: ML-prototype (beslutningstræ: handling, fx sluk ved åbent vindue)
   simulator.py       Simuleret gradvis regulering
   service.py         Samler de tre dele til én anbefaling
-  hotel.py           Simulering af hele hotellet: fiktive værelser, fysik, scenarier, alarmer
+  hotel.py           Simulering af hele hotellet: fiktive værelser, vinduer, fysik, scenarier, alarmer
+  agent.py           Agenten: overvåger vinduer og sætter A/C på pause (faste regler, simuleret)
   notifier.py        Sender mail ved nye alarmer (opsætning i .env)
   logging_config.py  Logning af anbefalinger, anomalier og handlinger
   main.py            FastAPI: API-endpoints og dashboard
@@ -160,6 +224,7 @@ tests/               pytest-tests
 
 ## Flow
 
+0. **Agenten** (i simuleringen) kører først og kan sætte A/C på pause, hvis vinduet er åbent.
 1. **Anomalidetektion** køres først. Ved mistanke om sensorfejl eller defekt anlæg
    returneres `manual_review`, og setpointet ændres ikke (ingen risikable automatiske handlinger).
 2. **ML-modellen** foreslår en anbefalet temperatur: komforttemperaturen ± højst 1,5 °C
@@ -208,7 +273,9 @@ pytest
 Testene dækker normalt, meget varmt og meget koldt værelse, ekstreme/ugyldige målinger,
 manglende data, varmere og koldere vejr, statuskoder for alle endpoints og at ingen
 ændring overskrider sikkerhedsgrænsen. Desuden testes hotel-simuleringen: fiktive data,
-scenarier, alarmer, kvittering og værelseslisten.
+scenarier, alarmer, kvittering og værelseslisten. `tests/test_agent.py` tester agentens regler:
+A/C slukkes ved åbent vindue, ingen unødig handling, genoptagelse efter forsinkelse, hysterese,
+manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/stop.
 
 ## Dashboard-API
 
@@ -218,7 +285,12 @@ scenarier, alarmer, kvittering og værelseslisten.
 | GET | `/api/rooms/{nummer}` | Ét værelse med temperaturhistorik |
 | POST | `/api/simulation/start` / `stop` / `step` / `reset` | Styr simuleringen |
 | POST | `/api/rooms/{nummer}/scenario` | Start et scenarie på et værelse |
-| POST | `/api/rooms/{nummer}/scenario/stop` | Stop et scenarie, fx luk vinduet |
+| POST | `/api/rooms/{nummer}/scenario/stop` | Stop et scenarie før tid |
+| POST | `/api/rooms/{nummer}/window` | Åbn/luk vinduet: `{"open": true}` |
+| POST | `/api/rooms/{nummer}/window-sensor` | Simulér fejl på vinduessensoren: `{"fault": true}` |
+| POST | `/api/agent/start` / `stop` | Start eller stop agenten |
+| POST | `/api/agent/settings` | `{"resume_delay_minutes": 30, "random_windows": true}` |
+| GET | `/api/agent/events?room=104` | Agentens hændelseslog (evt. for ét værelse) |
 | POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt |
 | POST | `/api/simulation/model` | Vælg regler eller beslutningstræ |
 | GET | `/api/models` | Info om modellerne og hele beslutningstræet |

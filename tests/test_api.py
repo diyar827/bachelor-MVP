@@ -150,7 +150,7 @@ def test_simulation_errors(client):
 def test_close_window_and_email_endpoints(client):
     client.post("/api/simulation/reset", json={})
     number = client.get("/api/state").json()["rooms"][0]["number"]
-    client.post(f"/api/rooms/{number}/scenario", json={"scenario": "open_window"})
+    client.post(f"/api/rooms/{number}/scenario", json={"scenario": "hvac_failure"})
     assert client.post(f"/api/rooms/{number}/scenario/stop").status_code == 200
     assert client.get(f"/api/rooms/{number}").json()["scenario"] is None
     assert client.post("/api/rooms/9999/scenario/stop").status_code == 404
