@@ -65,7 +65,8 @@ class EmailSettings:
             host=values.get("SMTP_HOST", ""),
             port=int(values.get("SMTP_PORT", "587") or 587),
             user=values.get("SMTP_USER", ""),
-            password=values.get("SMTP_PASSWORD", ""),
+            # Gmail viser app-adgangskoden i grupper med mellemrum ("abcd efgh ...")
+            password=values.get("SMTP_PASSWORD", "").replace(" ", ""),
             sender=values.get("ALERT_EMAIL_FROM", "") or values.get("SMTP_USER", ""),
             recipients=recipients,
             max_per_minute=int(values.get("ALERT_EMAIL_MAX_PER_MINUTE", "10") or 10),
@@ -75,11 +76,38 @@ class EmailSettings:
 
 
 def smtp_send(settings: EmailSettings, message: EmailMessage) -> None:
-    """Send én mail via SMTP med STARTTLS (bruges af Microsoft 365, Gmail m.fl.)."""
-    with smtplib.SMTP(settings.host, settings.port, timeout=20) as server:
-        server.starttls()
-        server.login(settings.user, settings.password)
-        server.send_message(message)
+    """Send én mail via SMTP.
+
+    Port 465 bruger SSL fra start, alle andre porte (typisk 587) bruger STARTTLS.
+    """
+    try:
+        if settings.port == 465:
+            server = smtplib.SMTP_SSL(settings.host, settings.port, timeout=20)
+        else:
+            server = smtplib.SMTP(settings.host, settings.port, timeout=20)
+        with server:
+            if settings.port != 465:
+                server.starttls()
+            server.login(settings.user, settings.password)
+            server.send_message(message)
+    except Exception as exc:  # noqa: BLE001 - gør fejlen forståelig i dashboardet
+        raise RuntimeError(explain_smtp_error(exc)) from exc
+
+
+def explain_smtp_error(exc: Exception) -> str:
+    """Oversæt typiske SMTP-fejl til en kort forklaring med et råd."""
+    text = str(exc)
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        if "5.7.139" in text or "SmtpClientAuthentication" in text:
+            hint = ("Microsoft 365 har slået SMTP-login fra for kontoen. "
+                    "Brug fx en Gmail-konto med app-adgangskode som afsender.")
+        else:
+            hint = ("Login afvist. Brug en app-adgangskode (ikke din normale adgangskode), "
+                    "og tjek SMTP_USER.")
+        return f"{hint} ({text})"
+    if isinstance(exc, (OSError, smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)):
+        return f"Kunne ikke forbinde til {text or 'mailserveren'}. Tjek SMTP_HOST, SMTP_PORT og internetforbindelsen."
+    return text
 
 
 class EmailNotifier:

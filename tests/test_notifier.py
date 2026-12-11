@@ -85,3 +85,71 @@ def test_hotel_sends_one_mail_per_new_alert(monkeypatch):
     wait_for(sent, len(h.alerts))
     assert len(h.alerts) >= 1
     assert len(sent) == len(h.alerts)  # Én mail pr. alarm, ingen gentagelser
+
+
+def test_gmail_app_password_spaces_are_removed(monkeypatch, tmp_path):
+    import app.notifier as notifier_module
+    env = tmp_path / ".env"
+    env.write_text("SMTP_PASSWORD=abcd efgh ijkl mnop\n", encoding="utf-8")
+    monkeypatch.setattr(notifier_module, "read_env_file", lambda: read_env_file(env))
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    assert EmailSettings.load().password == "abcdefghijklmnop"
+
+
+class FakeSMTP:
+    instances = []
+
+    def __init__(self, host, port, timeout=None, fail_login=None):
+        self.host, self.port, self.calls = host, port, []
+        FakeSMTP.instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def starttls(self):
+        self.calls.append("starttls")
+
+    def login(self, user, password):
+        self.calls.append("login")
+        if password == "forkert":
+            import smtplib
+            raise smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
+
+    def send_message(self, message):
+        self.calls.append("send")
+
+
+def smtp_settings(port=587, password="hemmelig"):
+    return EmailSettings(host="smtp.example.com", port=port, user="a@example.com",
+                         password=password, sender="a@example.com", recipients=["b@example.com"])
+
+
+def test_smtp_send_uses_starttls_on_587(monkeypatch):
+    import app.notifier as notifier_module
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(notifier_module.smtplib, "SMTP", FakeSMTP)
+    n = EmailNotifier(smtp_settings(587))
+    notifier_module.smtp_send(n.settings, n._new_message("emne", "tekst"))
+    assert FakeSMTP.instances[0].calls == ["starttls", "login", "send"]
+
+
+def test_smtp_send_uses_ssl_on_465(monkeypatch):
+    import app.notifier as notifier_module
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(notifier_module.smtplib, "SMTP_SSL", FakeSMTP)
+    n = EmailNotifier(smtp_settings(465))
+    notifier_module.smtp_send(n.settings, n._new_message("emne", "tekst"))
+    assert FakeSMTP.instances[0].calls == ["login", "send"]
+
+
+def test_login_error_gets_helpful_message(monkeypatch):
+    import pytest
+    import app.notifier as notifier_module
+    monkeypatch.setattr(notifier_module.smtplib, "SMTP", FakeSMTP)
+    n = EmailNotifier(smtp_settings(587, password="forkert"))
+    with pytest.raises(RuntimeError, match="app-adgangskode"):
+        n.send_test()
+    assert "app-adgangskode" in n.status()["last_error"]
