@@ -248,30 +248,37 @@ Hver gang der opstår en **ny** alarm, kan prototypen sende en mail. Den samme a
 ikke igen, før den er kvitteret, og der sendes højst 10 mails pr. minut.
 Uden opsætning kører alt som normalt, og alarmerne vises kun i dashboardet.
 
-**Opsætning:**
+**Opsætning med Gmail (anbefalet):**
 
-1. Kør `python3 start.py` én gang. Så opretter den filen `.env` i projektmappen.
-2. Åbn `.env` i VS Code og udfyld felterne, fx:
+1. Slå *2-trinsbekræftelse* til på Gmail-kontoen, der skal sende mailen.
+2. Lav en app-adgangskode på <https://myaccount.google.com/apppasswords> (navn fx "Hotel-prototype").
+   Du får en kode på 16 bogstaver. Mellemrummene må gerne stå med.
+3. Kør `python3 start.py` én gang. Så opretter den filen `.env` i projektmappen.
+4. Åbn `.env` i VS Code og udfyld felterne, fx:
 
 ```
-SMTP_HOST=smtp.office365.com
+SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
-SMTP_USER=din-afsender@stud.ek.dk
-SMTP_PASSWORD=din-adgangskode
-ALERT_EMAIL_FROM=din-afsender@stud.ek.dk
+SMTP_USER=din.konto@gmail.com
+SMTP_PASSWORD=abcd efgh ijkl mnop
+ALERT_EMAIL_FROM=din.konto@gmail.com
 ALERT_EMAIL_TO=modtager@stud.ek.dk
 ```
 
-3. Gem filen, stop prototypen (Ctrl + C) og start den igen med `python3 start.py`.
-4. Tryk **Send testmail** i alarmpanelet for at tjekke, at det virker.
+5. Gem filen, stop prototypen (Ctrl + C) og start den igen med `python3 start.py`.
+   `.env` læses kun ved opstart.
+6. Tryk **Send testmail** i alarmpanelet for at tjekke, at det virker.
+7. Prøv en rigtig alarm: klik på et værelse og vælg fx **Sensorfejl**, og tryk **Ét skridt**.
 
 `.env` indeholder din adgangskode og bliver **aldrig** lagt på GitHub (den står i `.gitignore`).
+Port 465 (SSL) virker også, fx `SMTP_PORT=465`.
 
-**Hvis testmailen fejler:** Skolemails ligger typisk hos Microsoft 365. Mange skoler har slået
-afsendelse med almindelig adgangskode (SMTP AUTH) fra, og Microsoft slår det som standard fra
-fra slutningen af 2026. Kræver kontoen to-faktor-login, skal man bruge en *app-adgangskode*.
-Virker det ikke, kan man bruge en anden mailkonto som afsender, fx Gmail med en app-adgangskode
-(`SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`).
+**Hvis testmailen fejler**, står fejlen og et råd i alarmpanelet:
+
+- *Login afvist* – brug app-adgangskoden, ikke din normale adgangskode, og tjek `SMTP_USER`.
+- *Microsoft 365 har slået SMTP-login fra* – skolemails (`smtp.office365.com`) tillader ofte ikke
+  login fra programmer. Brug Gmail som afsender i stedet. Skolemailen kan sagtens være modtager.
+- *Kunne ikke forbinde* – tjek `SMTP_HOST`, `SMTP_PORT` og at netværket ikke blokerer port 587.
 
 ## Værelser og fiktive data
 
