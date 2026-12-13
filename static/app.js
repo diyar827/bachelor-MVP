@@ -29,74 +29,12 @@ const ANOMALY_LABEL = {
   oscillation_persistent: "Svingninger efter genstart",
 };
 
-const CATEGORY_LABEL = {
-  styring: "Styring", agent: "Agent", alarm: "Alarm", tekniker: "Tekniker", vindue: "Vindue",
-  sensor: "Sensor", scenarie: "Scenarie", vejr: "Vejr", indstillinger: "Indstillinger",
-  mail: "Mail", system: "System",
-};
-
 let state = null;
 let scenarios = { room: {}, weather: {} };
 let selected = null;
 let detail = null;
-let detailLogOpen = false; // "Værelsets historik" forbliver åben mellem opdateringer
+let detailLogOpen = false; // "Tidligere hændelser" forbliver åben mellem opdateringer
 let detailLogRoom = null;
-let events = null;       // Svar fra /api/events med de valgte filtre
-let roomEvents = null;   // Det valgte værelses historik (samme filtre)
-
-// --- Filtre til hændelsesloggen (huskes mellem opdateringer og genindlæsning) ----------
-
-const EVENT_FILTER_FIELDS = {
-  kategori: "evKategori", alvorlighed: "evAlvorlighed", etage: "evEtage",
-  vaerelse: "evVaerelse", soeg: "evSoeg",
-};
-const EVENT_PRESETS = {
-  all: {},
-  problems: { alvorlighed: "advarsel,kræver_tekniker" },
-  technician: { alvorlighed: "kræver_tekniker" },
-  control: { kategori: "styring" },
-  agent: { kategori: "agent" },
-};
-let eventFilters = (() => {
-  try { return JSON.parse(localStorage.getItem("eventFilters")) || {}; } catch { return {}; }
-})();
-
-function saveEventFilters() {
-  try { localStorage.setItem("eventFilters", JSON.stringify(eventFilters)); } catch { /* privat tilstand */ }
-}
-
-function eventQuery(extra = {}) {
-  const params = new URLSearchParams();
-  const all = { ...eventFilters, ...extra };
-  for (const [key, value] of Object.entries(all)) {
-    if (value === true) params.set(key, "true");
-    else if (value !== undefined && value !== null && value !== "" && value !== false) params.set(key, value);
-  }
-  return params.toString();
-}
-
-function syncFilterInputs() {
-  for (const [key, id] of Object.entries(EVENT_FILTER_FIELDS)) {
-    const el = $(id);
-    if (document.activeElement !== el) el.value = eventFilters[key] ?? "";
-  }
-  $("evAabne").checked = !!eventFilters.kun_aabne;
-  document.querySelectorAll("[data-preset]").forEach((b) => {
-    const preset = EVENT_PRESETS[b.dataset.preset];
-    const same = ["kategori", "alvorlighed"].every((k) => (eventFilters[k] || "") === (preset[k] || ""));
-    b.classList.toggle("on", same);
-  });
-}
-
-function setEventFilter(changes) {
-  eventFilters = { ...eventFilters, ...changes };
-  for (const key of Object.keys(eventFilters)) {
-    if (eventFilters[key] === "" || eventFilters[key] === false) delete eventFilters[key];
-  }
-  saveEventFilters();
-  syncFilterInputs();
-  refreshEvents();
-}
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -111,11 +49,7 @@ async function api(path, body) {
     body: JSON.stringify(body),
   };
   const res = await fetch(path, options);
-  if (!res.ok) {
-    const err = new Error(`${path}: ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
   return res.json();
 }
 
@@ -310,132 +244,17 @@ function setHtmlKeepScroll(el, html, findScroller) {
   el._lastHtml = html;
 }
 
-function eventHtml(e, withRoom = true) {
-  const isCase = e.alvorlighed === "kræver_tekniker";
-  const where = e.vaerelse === "-" ? "Hele hotellet"
-    : withRoom ? `<span data-room="${esc(e.vaerelse)}">Værelse ${esc(e.vaerelse)}</span>` : `Værelse ${esc(e.vaerelse)}`;
+function agentEventHtml(e, withRoom = true) {
   return `
-    <div class="ev sev-${esc(e.alvorlighed)}">
+    <div class="log-item ${esc(e.level)}">
       <div class="row">
-        <span class="what">${esc(e.haendelse)}</span>
-        <span class="tags">
-          ${isCase ? `<span class="status ${e.status === "åben" ? "open" : "solved"}">${e.status === "åben" ? "Åben sag" : "Løst"}</span>` : ""}
-          <span class="cat">${esc(CATEGORY_LABEL[e.kategori] || e.kategori)}</span>
-          ${e.regel ? `<span class="rule">${esc(e.regel)}</span>` : ""}
-        </span>
+        <span class="what">${withRoom ? `<span data-room="${esc(e.room)}" style="cursor:pointer">Værelse ${esc(e.room)}</span> · ` : ""}${esc(e.event)}</span>
+        <span class="rule" title="Regel">${esc(e.rule)}</span>
       </div>
-      ${e.aarsag ? `<p><b>Årsag:</b> ${esc(e.aarsag)}</p>` : ""}
-      ${e.resultat ? `<p><b>Resultat:</b> ${esc(e.resultat)}</p>` : ""}
-      ${e.forsoegt ? `<p><b>Forsøgt:</b> ${esc(e.forsoegt)}</p>` : ""}
-      ${e.forslag ? `<p><b>Forslag til tekniker:</b> ${esc(e.forslag)}</p>` : ""}
-      ${isCase && e.status === "løst" ? `<p><b>Løst:</b> ${esc(e.loest_tid)} af ${esc(e.loest_af)}${e.loest_note ? ` (${esc(e.loest_note)})` : ""}</p>` : ""}
-      ${isCase && e.status === "åben" ? `<button class="small" data-resolve="${e.id}">Markér som håndteret</button>` : ""}
-      <span class="label">#${e.id} · ${esc(e.tid)} · ${where} · ${esc(e.kilde)}</span>
+      <p><b>Beslutning:</b> ${esc(e.decision)}</p>
+      <p><b>Resultat:</b> ${esc(e.result)}</p>
+      <span class="label">${esc(e.time)}</span>
     </div>`;
-}
-
-function caseHtml(e) {
-  return `
-    <div class="case" data-room="${esc(e.vaerelse)}" data-case-room="${esc(e.vaerelse)}" title="Vis værelsets detaljer">
-      <div class="row">
-        <strong>Værelse ${esc(e.vaerelse)}${e.etage !== null ? ` · etage ${esc(e.etage)}` : ""}</strong>
-        <button class="small" data-resolve="${e.id}">Markér som håndteret</button>
-      </div>
-      <p>${esc(e.haendelse)}</p>
-      ${e.aarsag ? `<p class="meta"><b>Årsag:</b> ${esc(e.aarsag)}</p>` : ""}
-      ${e.forsoegt ? `<p class="meta"><b>Forsøgt:</b> ${esc(e.forsoegt)}</p>` : ""}
-      ${e.forslag ? `<p class="suggest">Forslag: ${esc(e.forslag)}</p>` : ""}
-      <p class="meta">#${e.id} · ${esc(e.tid)} · ${esc(e.kilde)} · åben</p>
-    </div>`;
-}
-
-function renderTechnician() {
-  const t = state.technician || { open_count: 0, open: [] };
-  const panel = $("techPanel");
-  panel.classList.toggle("has-open", t.open_count > 0);
-  const count = $("techCount");
-  count.textContent = t.open_count;
-  count.classList.toggle("zero", t.open_count === 0);
-  const list = $("techList");
-  setHtmlKeepScroll(list, t.open_count
-    ? t.open.map(caseHtml).join("") +
-      (t.open_count > t.open.length ? `<p class="label">Viser de nyeste ${t.open.length} af ${t.open_count}. Se alle i hændelsesloggen med "Kun kræver tekniker".</p>` : "")
-    : '<p class="muted">Ingen åbne sager. Alt kører, eller systemet har selv løst problemerne.</p>',
-    () => list);
-}
-
-function renderEventFloors() {
-  const select = $("evEtage");
-  const floors = [...new Set(state.rooms.map((r) => r.floor))].sort((a, b) => a - b);
-  if (select.options.length === floors.length + 1) return;
-  select.innerHTML = '<option value="">Alle</option>' +
-    floors.map((f) => `<option value="${f}">Etage ${f}</option>`).join("");
-  select.value = eventFilters.etage ?? "";
-}
-
-function renderEvents() {
-  if (!events) return;
-  syncFilterInputs();
-  const count = $("eventCount");
-  count.textContent = events.antal;
-  count.classList.toggle("zero", events.antal === 0);
-  $("eventShown").textContent = events.antal > events.vist
-    ? `Viser de nyeste ${events.vist} af ${events.antal}` : `${events.antal} hændelser`;
-  $("btnCsv").href = "/api/events.csv?" + eventQuery();
-  const current = eventFilters.kategori || "";
-  const countsHtml = Object.entries(events.pr_kategori).map(([key, n]) =>
-    `<button class="${current === key ? "on" : ""} ${n ? "" : "empty"}" data-kategori="${key}"
-       title="Vis kun ${esc(CATEGORY_LABEL[key])}">${esc(CATEGORY_LABEL[key])} ${n}</button>`).join("");
-  const countsBox = $("eventCounts");
-  if (countsBox._lastHtml !== countsHtml) { countsBox.innerHTML = countsHtml; countsBox._lastHtml = countsHtml; }
-  const logBox = $("eventLog");
-  setHtmlKeepScroll(logBox, events.haendelser.length
-    ? `<div class="log">${events.haendelser.map((e) => eventHtml(e)).join("")}</div>`
-    : '<p class="muted">Ingen hændelser matcher filtrene.</p>',
-    () => logBox.querySelector(".log"));
-}
-
-// Henter hændelsesloggen. Fejler den, vises fejlen i logpanelet, men resten af
-// dashboardet (værelser, detaljer, alarmer) tegnes stadig.
-async function loadEvents() {
-  try {
-    events = await api("/api/events?" + eventQuery({ limit: 200 }));
-    roomEvents = selected
-      ? await api("/api/events?" + eventQuery({ vaerelse: selected, etage: "", limit: 100 }))
-      : null;
-    if (roomEvents) roomEvents.vaerelse = selected;
-    return true;
-  } catch (err) {
-    console.error(err);
-    events = null;
-    roomEvents = null;
-    if (err.status === 422 && Object.keys(eventFilters).length) {
-      // Et gemt filter er ugyldigt (fx fra en ældre version): start forfra med filtrene
-      eventFilters = {};
-      saveEventFilters();
-      syncFilterInputs();
-    }
-    const box = $("eventLog");
-    box._lastHtml = null;
-    box.innerHTML = err.status === 404
-      ? '<p class="fail">Hændelsesloggen svarer ikke (404). Serveren kører sandsynligvis en ældre version: stop den og start den igen med python3 start.py.</p>'
-      : `<p class="fail">Hændelsesloggen kunne ikke hentes (${esc(err.message)}).</p>`;
-    return false;
-  }
-}
-
-async function refreshEvents() {
-  if (await loadEvents()) renderEvents();
-  if (detail) safely(renderDetail);
-}
-
-// Kør én del af dashboardet. En fejl i én del må ikke skjule resten (fx værelserne).
-function safely(fn) {
-  try {
-    fn();
-  } catch (err) {
-    console.error(err);
-  }
 }
 
 function renderAgentSection(r) {
@@ -454,18 +273,9 @@ function renderAgentSection(r) {
         <p>${esc(last.decision)}</p>
         <p class="muted">→ ${esc(last.result)}</p>
       </div>` : `<p class="label">Agenten har ikke handlet på dette værelse endnu.</p>`}
-    ${r.open_cases && r.open_cases.length ? `
-      <div class="room-cases">
-        <p><b>Kræver tekniker (${r.open_cases.length} åben${r.open_cases.length > 1 ? "e" : ""})</b></p>
-        ${r.open_cases.map((c) => `<p>${esc(c.forslag || c.haendelse)}
-          <button class="small" data-resolve="${c.id}">Markér som håndteret</button></p>`).join("")}
-      </div>` : ""}
-    ${roomEvents && roomEvents.vaerelse === r.number ? `
-      <details${detailLogOpen ? " open" : ""}><summary class="label">Værelsets historik fra hændelsesloggen
-        (${roomEvents.antal}${Object.keys(eventFilters).length ? ", filtreret" : ""})</summary>
-        ${roomEvents.haendelser.length
-          ? `<div class="log">${roomEvents.haendelser.map((e) => eventHtml(e, false)).join("")}</div>`
-          : '<p class="muted">Ingen hændelser matcher filtrene for dette værelse.</p>'}
+    ${r.agent_events && r.agent_events.length > 1 ? `
+      <details${detailLogOpen ? " open" : ""}><summary class="label">Tidligere hændelser for værelset (${r.agent_events.length - 1})</summary>
+        <div class="log">${r.agent_events.slice(1).map((e) => agentEventHtml(e, false)).join("")}</div>
       </details>` : ""}
     <div class="btn-row">
       <button class="small ${r.window === "open" ? "stop" : ""}" id="btnWindow">${r.window === "open" ? "Luk vinduet" : "Åbn vinduet"}</button>
@@ -489,6 +299,14 @@ function renderAgent() {
        ${r7Rooms.length ? `<span class="r7-banner">R7 svingninger: ${r7Rooms.map((r) => `værelse ${esc(r.number)} – ${AGENT_STATE_LABEL[r.agent_state]}`).join(" · ")}</span>` : ""}
        ${latest ? `<span class="latest">Seneste: ${esc(latest.time)} værelse ${esc(latest.room)} – ${esc(latest.event)}: ${esc(latest.decision)}</span>` : ""}`
     : "<span>Agenten er stoppet. Vinduer overvåges ikke, og A/C bliver ikke slukket automatisk.</span>";
+  const count = $("agentCount");
+  count.textContent = a.actions_taken;
+  count.classList.toggle("zero", a.actions_taken === 0);
+  const logBox = $("agentLog");
+  setHtmlKeepScroll(logBox, a.events.length
+    ? `<div class="log">${a.events.map((e) => agentEventHtml(e)).join("")}</div>`
+    : '<p class="muted">Ingen hændelser endnu. Åbn et vindue på et værelse, eller slå tilfældige vinduer til.</p>',
+    () => logBox.querySelector(".log"));
 }
 
 function renderDetail() {
@@ -598,18 +416,13 @@ function renderAlerts() {
 }
 
 function render() {
-  // Værelserne tegnes først, og hver del for sig, så én fejl ikke skjuler resten
-  safely(renderHeader);
-  safely(() => {
-    if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
-  });
-  safely(renderSummary);
-  safely(renderRooms);
-  safely(renderTechnician);
-  safely(renderEventFloors);
-  safely(renderAgent);
-  safely(renderDetail);
-  safely(renderAlerts);
+  renderHeader();
+  renderAgent();
+  if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
+  renderSummary();
+  renderRooms();
+  renderDetail();
+  renderAlerts();
 }
 
 async function refresh() {
@@ -619,9 +432,7 @@ async function refresh() {
     if (selected && !state.rooms.some((r) => r.number === selected)) selected = null;
     if (!selected && state.rooms.length) selected = state.rooms[0].number;
     detail = selected ? await api(`/api/rooms/${encodeURIComponent(selected)}`) : null;
-    const eventsOk = await loadEvents();
     render();
-    if (eventsOk) safely(renderEvents);
   } catch (err) {
     console.error(err);
   }
@@ -644,30 +455,8 @@ document.querySelectorAll("[data-weather]").forEach((b) => {
 
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-open-system-center], #scModal, #scMenu")) return;  // systemcenteret
-  const resolve = e.target.closest("[data-resolve]");
-  if (resolve) {
-    resolve.disabled = true;
-    api(`/api/events/${resolve.dataset.resolve}/resolve`, { af: "Tekniker (dashboard)" }).then(refresh);
-    return;
-  }
-  const preset = e.target.closest("[data-preset]");
-  if (preset) {
-    const p = EVENT_PRESETS[preset.dataset.preset];
-    setEventFilter({ kategori: p.kategori || "", alvorlighed: p.alvorlighed || "", kun_aabne: false });
-    return;
-  }
-  const chip = e.target.closest("[data-kategori]");
-  if (chip) {
-    setEventFilter({ kategori: eventFilters.kategori === chip.dataset.kategori ? "" : chip.dataset.kategori });
-    return;
-  }
   const room = e.target.closest("[data-room]");
-  if (room) {
-    selected = room.dataset.room;
-    if (room.dataset.caseRoom) $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
-    refresh();
-    return;
-  }
+  if (room) { selected = room.dataset.room; refresh(); return; }
   const ack = e.target.closest("[data-ack]");
   if (ack) { api(`/api/alerts/${ack.dataset.ack}/acknowledge`, {}).then(refresh); return; }
   const sc = e.target.closest("[data-scenario]");
@@ -743,17 +532,6 @@ $("closeTests").onclick = () => $("testDialog").classList.add("hidden");
   await refresh();
   $("floorFilter").onchange = render;
   $("viewFilter").onchange = render;
-  for (const [key, id] of Object.entries(EVENT_FILTER_FIELDS)) {
-    const el = $(id);
-    const isText = el.tagName === "INPUT";
-    let timer = null;
-    el.addEventListener(isText ? "input" : "change", () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => setEventFilter({ [key]: el.value.trim() }), isText ? 250 : 0);
-    });
-  }
-  $("evAabne").onchange = (e) => setEventFilter({ kun_aabne: e.target.checked });
-  syncFilterInputs();
   setInterval(refresh, 1000);
 })();
 

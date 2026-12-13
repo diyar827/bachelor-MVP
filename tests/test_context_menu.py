@@ -125,29 +125,3 @@ def test_status_tab_shows_room_schematic(page):
     for label in ["Indblæsning", "Ventilator trin", "Setpunktsstiller", "Badeværelse", "Gulvvarme", "Vindue"]:
         assert label in svg
     page.keyboard.press("Escape")
-
-
-def test_rooms_are_shown_even_if_event_log_fails(page, server_url):
-    """Regression: fejler /api/events (fx en server, der ikke er genstartet, eller et ugyldigt
-    gemt filter), skal værelserne stadig vises, og fejlen skal stå i logpanelet."""
-    for status, saved_filter in ((404, None), (422, '{"etage": "abc"}')):
-        pg = page.context.browser.new_page()
-        if saved_filter:
-            pg.add_init_script(f"localStorage.setItem('eventFilters', '{saved_filter}')")
-        else:
-            pg.route("**/api/events?*", lambda route: route.fulfill(status=404, body="{}"))
-        pg.goto(server_url)
-        pg.wait_for_selector("#floors [data-room='101']")
-        assert pg.locator("#floors .room").count() > 100
-        if status == 404:
-            pg.wait_for_selector("#eventLog .fail")
-            assert "start den igen" in pg.inner_text("#eventLog")
-        else:  # Det ugyldige filter nulstilles, og loggen virker igen
-            pg.wait_for_function("localStorage.getItem('eventFilters') === '{}'")
-            pg.wait_for_selector("#eventLog .ev, #eventLog .muted")
-        pg.close()
-
-
-def test_dashboard_scripts_are_versioned_against_stale_cache():
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert '/static/app.js?v=' in html and '/static/system-center.js?v=' in html
