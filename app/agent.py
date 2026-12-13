@@ -9,10 +9,7 @@ værelse gennemløber den de samme trin:
 4. Regler:       anvend faste, forudsigelige drifts- og sikkerhedsregler (ingen ML/LLM).
 5. Handl:        send en simuleret kommando (sæt A/C på pause / genoptag).
 6. Verificér:    læs tilstanden igen og tjek, at kommandoen virkede.
-7. Log:          gem hændelse, beslutning, årsag og resultat i den fælles hændelseslog
-                 (app/events.py, kategori "agent"). Kan agenten ikke selv løse problemet
-                 (R4, en handling der ikke kunne verificeres "FEJL: ...", eller R7 giver op),
-                 får hændelsen alvorligheden "kræver_tekniker" og bliver en åben sag.
+7. Log:          gem hændelse, beslutning, årsag og resultat i hændelsesloggen.
 8. Vis:          dashboardet viser status, seneste handling og alarmer.
 
 Regler:
@@ -55,7 +52,6 @@ from typing import TYPE_CHECKING, Deque, Dict, List, Optional, Set
 
 from app import config
 from app.anomaly import is_oscillating
-from app.events import TECHNICIAN
 from app.logging_config import get_logger
 
 if TYPE_CHECKING:  # Kun til typehints, undgår cirkulær import
@@ -81,10 +77,6 @@ class AgentEvent:
     level: str = "info"  # info, action, warning
 
 
-# Agentens niveau → alvorlighed i den fælles hændelseslog
-SEVERITY_FOR_LEVEL = {"info": "info", "action": "handling", "warning": "advarsel"}
-
-
 class WindowAgent:
     def __init__(self, resume_delay_minutes: int = 30, enabled: bool = True, max_events: int = 1000):
         self.enabled = enabled
@@ -106,13 +98,9 @@ class WindowAgent:
         self._last_restart: Dict[str, datetime] = {}
         self._r7_blocked: Set[str] = set()  # Værelser, hvor "ingen handling" allerede er logget
 
-    def start(self, hotel: Optional["Hotel"] = None) -> None:
-        was_enabled = self.enabled
+    def start(self) -> None:
         self.enabled = True
-        if hotel is not None and not was_enabled:
-            hotel.log("system", "handling", "Agenten er startet.",
-                      resultat="Vinduessensorer og svingninger overvåges igen automatisk (R1-R7).",
-                      kilde="tekniker")
+        logger.info("AGENT startet")
 
     def stop(self, hotel: "Hotel") -> None:
         """Stop overvågningen. Agentens egne pauser ophæves, så værelser ikke hænger fast."""
@@ -129,11 +117,7 @@ class WindowAgent:
                 hotel.resume_hvac(room.number)
                 self._log(hotel, room, "Agent stoppet", "Ophæv agentens pause",
                           "Temperaturstyringen styrer værelset igen", "-", "info")
-        hotel.log("system", "handling", "Agenten er stoppet.",
-                  aarsag="Stoppet fra dashboardet.",
-                  resultat="Vinduer overvåges ikke, og A/C bliver ikke slukket automatisk. "
-                           "Agentens egne pauser er ophævet.",
-                  kilde="tekniker")
+        logger.info("AGENT stoppet")
 
     @property
     def resume_delay_ticks(self) -> int:
@@ -179,16 +163,11 @@ class WindowAgent:
                     room, "window_sensor_fault",
                     "Vinduessensoren melder ingen gyldig værdi. Agenten handler ikke automatisk; "
                     "kontrollér vinduet og sensoren.",
-                    kilde="agent (regel R4)",
                 )
                 room.locked = True  # Manuel kontrol (eksisterende sikkerhedsmekanisme)
                 self._log(hotel, room, "Vinduessensor ugyldig",
                           "Ingen automatisk handling på en ugyldig måling. Markér til manuel kontrol",
-                          "Advarsel oprettet, værelset afventer manuel kontrol", "R4", "warning",
-                          forsoegt="Agenten har ikke handlet på den ugyldige måling. Værelset er sat i "
-                                   "manuel kontrol (anlægget slukket), og der er oprettet en alarm.",
-                          forslag=f"Kontrollér vinduessensoren i værelse {room.number} (og om vinduet "
-                                  "er lukket). Reparér sensoren, og kvittér derefter for alarmen.")
+                          "Advarsel oprettet, værelset afventer manuel kontrol", "R4", "warning")
             return
 
         if sensor == "open":
@@ -414,26 +393,15 @@ class WindowAgent:
         return room.settings.hysteresis
 
     def _escalate(self, hotel: "Hotel", room: "Room", event: str, decision: str) -> None:
-        """Trin e: manuel kontrol + kritisk alarm (sendes som mail via notifieren).
-
-        Agenten giver op her, så hændelsen bliver en åben "kræver tekniker"-sag.
-        """
-        restarted = self._last_restart.get(room.number)
+        """Trin e: manuel kontrol + kritisk alarm (sendes som mail via notifieren)."""
         self._end_r7(hotel, room)
         room.locked = True
-        hotel.raise_alert(room, "oscillation_persistent", ESCALATION_MESSAGE + ".",
-                          kilde="agent (regel R7)")
+        hotel.raise_alert(room, "oscillation_persistent", ESCALATION_MESSAGE + ".")
         ok = room.locked and hotel.has_open_alert(room.number, critical_only=True)
-        tried = (f"Agenten har hævet hysteresen midlertidigt og genstartet anlægget (simuleret) "
-                 f"kl. {restarted.strftime('%H:%M')}, men temperaturen svinger stadig."
-                 if restarted else "Agenten har hævet hysteresen midlertidigt, men temperaturen svinger stadig.")
         self._log(hotel, room, event, decision,
                   "Manuel kontrol og kritisk alarm oprettet (verificeret). Mail sendes, hvis sat op"
                   if ok else "FEJL: værelset kunne ikke sættes i manuel kontrol",
-                  "R7", "warning",
-                  forsoegt=tried + " Anlægget er nu slukket (manuel kontrol).",
-                  forslag=f"Kontrollér reguleringen i værelse {room.number} (ventil, termostat og "
-                          "temperaturføler), og kvittér derefter for alarmen.")
+                  "R7", "warning")
 
     def _abort_r7(self, hotel: "Hotel", room: "Room", reason: str) -> None:
         """En forudsætning er brudt undervejs: stop R7 sikkert, og lad R1-R6 tage over."""
@@ -453,31 +421,7 @@ class WindowAgent:
     # --- Log -------------------------------------------------------------------------
 
     def _log(self, hotel: "Hotel", room: "Room", event: str, decision: str, result: str,
-             rule: str, level: str, forsoegt: str = "", forslag: str = "") -> None:
-        """Log til agentens egen liste (bagudkompatibel: /api/agent/events og agent_last)
-        og til den fælles hændelseslog, som også skriver til Python-loggeren.
-
-        forslag eller et resultat, der starter med "FEJL", betyder, at agenten ikke selv kan
-        løse problemet: hændelsen får alvorligheden kræver_tekniker og bliver en åben sag.
-        """
-        failed = result.startswith("FEJL")
-        needs_technician = bool(forslag) or failed
-        if failed and not forslag:
-            forsoegt = forsoegt or f"Agenten forsøgte: {decision}."
-            forslag = (f"Kontrollér anlægget i værelse {room.number}: agentens kommando kunne ikke "
-                       "verificeres. Tjek A/C-status, og markér sagen som håndteret bagefter.")
-        hotel.log(
-            "agent", TECHNICIAN if needs_technician else SEVERITY_FOR_LEVEL.get(level, "info"),
-            f"{event} i værelse {room.number}." + (f" Agenten anvender regel {rule}." if rule != "-" else ""),
-            room,
-            aarsag=decision.rstrip(".") + ".",
-            resultat=result.rstrip(".") + ".",
-            kilde=f"agent (regel {rule})" if rule != "-" else "agent",
-            regel="" if rule == "-" else rule,
-            forsoegt=forsoegt,
-            forslag=forslag,
-            noegle=f"agent-{rule}" if needs_technician else None,
-        )
+             rule: str, level: str) -> None:
         entry = AgentEvent(
             id=self.next_id,
             time=hotel.sim_time.strftime("%d-%m %H:%M"),
@@ -491,6 +435,7 @@ class WindowAgent:
         self.next_id += 1
         self.events.append(entry)
         room.agent_last = asdict(entry)
+        logger.info("AGENT værelse %s: %s → %s → %s", room.number, event, decision, result)
 
     def events_for(self, number: Optional[str] = None, limit: int = 100) -> List[dict]:
         items = [e for e in reversed(self.events) if number is None or e.room == number]

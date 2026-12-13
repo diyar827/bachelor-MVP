@@ -22,9 +22,6 @@ from typing import Callable, Deque, Dict, List, Optional
 from app.logging_config import get_logger
 
 logger = get_logger()
-
-# on_result(status, detalje): status er "sent", "failed" eller "skipped"
-ResultCallback = Callable[[str, Optional[str]], None]
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
 
@@ -99,7 +96,6 @@ class EmailNotifier:
         self.skipped = 0
         self.last_error: Optional[str] = None
         self.worker: Optional[threading.Thread] = None
-        self._watchers: Dict[int, tuple] = {}
         if self.settings.configured:
             logger.info("MAIL slået til: alarmer sendes til %s", ", ".join(self.settings.recipients))
         else:
@@ -107,33 +103,16 @@ class EmailNotifier:
 
     # --- Offentlige metoder --------------------------------------------------------
 
-    def notify_alert(self, alert, room=None, on_result: Optional[ResultCallback] = None) -> bool:
-        """Læg en mail om en ny alarm i kø. Returnerer True, hvis den blev sat i kø.
-
-        on_result(status, detalje) kaldes, når mailen er sendt ("sent", modtagere),
-        fejlet ("failed", fejlbesked) eller sprunget over ("skipped", årsag). Hotellet
-        bruger det til at skrive mail-hændelser i den fælles hændelseslog.
-        """
-        watched = self._watchers.pop(id(alert), None)
-        if on_result is None and watched is not None and watched[0] is alert:
-            on_result = watched[1]
+    def notify_alert(self, alert, room=None) -> bool:
+        """Læg en mail om en ny alarm i kø. Returnerer True, hvis den blev sat i kø."""
         if not self.settings.configured:
             return False
         if not self._within_rate_limit():
             self.skipped += 1
             logger.warning("MAIL springes over for alarm #%s (grænse pr. minut nået)", alert.id)
-            self._callback(on_result, "skipped",
-                           f"Grænsen på {self.settings.max_per_minute} mails pr. minut er nået.")
             return False
-        self._enqueue(self._build_alert_message(alert, room), on_result)
+        self._enqueue(self._build_alert_message(alert, room))
         return True
-
-    def watch(self, alert, on_result: ResultCallback) -> None:
-        """Registrér, hvem der vil have besked om mailen til `alert` (sendt/fejlet/sprunget over).
-
-        Alternativ til on_result-argumentet, så notify_alert(alert, room) bevarer sin signatur.
-        """
-        self._watchers[id(alert)] = (alert, on_result)
 
     def send_test(self) -> None:
         """Send en testmail med det samme (bruges af knappen i dashboardet)."""
@@ -203,17 +182,8 @@ class EmailNotifier:
         ]
         return self._new_message(f"[Hotel-alarm] Værelse {alert.room}: {level.lower()}", "\n".join(lines))
 
-    @staticmethod
-    def _callback(on_result: Optional[ResultCallback], status: str, detail: Optional[str]) -> None:
-        if on_result is None:
-            return
-        try:
-            on_result(status, detail)
-        except Exception as exc:  # noqa: BLE001 - logning må aldrig stoppe mails
-            logger.error("MAIL: kunne ikke logge resultatet: %s", exc)
-
-    def _enqueue(self, message: EmailMessage, on_result: Optional[ResultCallback] = None) -> None:
-        self.queue.put((message, on_result))
+    def _enqueue(self, message: EmailMessage) -> None:
+        self.queue.put(message)
         if self.worker is None or not self.worker.is_alive():
             self.worker = threading.Thread(target=self._work, daemon=True)
             self.worker.start()
@@ -221,7 +191,7 @@ class EmailNotifier:
     def _work(self) -> None:
         while True:
             try:
-                message, on_result = self.queue.get(timeout=5)
+                message = self.queue.get(timeout=5)
             except queue.Empty:
                 return
             try:
@@ -229,11 +199,9 @@ class EmailNotifier:
                 self.sent += 1
                 self.last_error = None
                 logger.info("MAIL sendt: %s", message["Subject"])
-                self._callback(on_result, "sent", ", ".join(self.settings.recipients))
             except Exception as exc:  # noqa: BLE001 - fejl må ikke stoppe simuleringen
                 self.last_error = str(exc)
                 logger.error("MAIL kunne ikke sendes: %s", exc)
-                self._callback(on_result, "failed", f"Mailen kunne ikke sendes: {exc}")
 
 
 notifier = EmailNotifier()
