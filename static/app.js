@@ -111,7 +111,11 @@ async function api(path, body) {
     body: JSON.stringify(body),
   };
   const res = await fetch(path, options);
-  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(`${path}: ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
@@ -391,15 +395,44 @@ function renderEvents() {
     () => logBox.querySelector(".log"));
 }
 
-async function refreshEvents() {
+// Henter hændelsesloggen. Fejler den, vises fejlen i logpanelet, men resten af
+// dashboardet (værelser, detaljer, alarmer) tegnes stadig.
+async function loadEvents() {
   try {
     events = await api("/api/events?" + eventQuery({ limit: 200 }));
     roomEvents = selected
       ? await api("/api/events?" + eventQuery({ vaerelse: selected, etage: "", limit: 100 }))
       : null;
     if (roomEvents) roomEvents.vaerelse = selected;
-    renderEvents();
-    if (detail) renderDetail();
+    return true;
+  } catch (err) {
+    console.error(err);
+    events = null;
+    roomEvents = null;
+    if (err.status === 422 && Object.keys(eventFilters).length) {
+      // Et gemt filter er ugyldigt (fx fra en ældre version): start forfra med filtrene
+      eventFilters = {};
+      saveEventFilters();
+      syncFilterInputs();
+    }
+    const box = $("eventLog");
+    box._lastHtml = null;
+    box.innerHTML = err.status === 404
+      ? '<p class="fail">Hændelsesloggen svarer ikke (404). Serveren kører sandsynligvis en ældre version: stop den og start den igen med python3 start.py.</p>'
+      : `<p class="fail">Hændelsesloggen kunne ikke hentes (${esc(err.message)}).</p>`;
+    return false;
+  }
+}
+
+async function refreshEvents() {
+  if (await loadEvents()) renderEvents();
+  if (detail) safely(renderDetail);
+}
+
+// Kør én del af dashboardet. En fejl i én del må ikke skjule resten (fx værelserne).
+function safely(fn) {
+  try {
+    fn();
   } catch (err) {
     console.error(err);
   }
@@ -565,15 +598,18 @@ function renderAlerts() {
 }
 
 function render() {
-  renderHeader();
-  renderTechnician();
-  renderEventFloors();
-  renderAgent();
-  if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
-  renderSummary();
-  renderRooms();
-  renderDetail();
-  renderAlerts();
+  // Værelserne tegnes først, og hver del for sig, så én fejl ikke skjuler resten
+  safely(renderHeader);
+  safely(() => {
+    if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
+  });
+  safely(renderSummary);
+  safely(renderRooms);
+  safely(renderTechnician);
+  safely(renderEventFloors);
+  safely(renderAgent);
+  safely(renderDetail);
+  safely(renderAlerts);
 }
 
 async function refresh() {
@@ -583,13 +619,9 @@ async function refresh() {
     if (selected && !state.rooms.some((r) => r.number === selected)) selected = null;
     if (!selected && state.rooms.length) selected = state.rooms[0].number;
     detail = selected ? await api(`/api/rooms/${encodeURIComponent(selected)}`) : null;
-    events = await api("/api/events?" + eventQuery({ limit: 200 }));
-    roomEvents = selected
-      ? await api("/api/events?" + eventQuery({ vaerelse: selected, etage: "", limit: 100 }))
-      : null;
-    if (roomEvents) roomEvents.vaerelse = selected;
+    const eventsOk = await loadEvents();
     render();
-    renderEvents();
+    if (eventsOk) safely(renderEvents);
   } catch (err) {
     console.error(err);
   }
