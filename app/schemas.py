@@ -48,6 +48,18 @@ class TemperatureInput(BaseModel):
     hvac_mode: Optional[Literal["heat", "cool"]] = Field(
         None, description="Hvad anlægget aktuelt gør (heat/cool), hvis det er aktivt"
     )
+    hvac_running: bool = Field(
+        False,
+        description="Har anlægget kørt (ikke slukket eller sat på pause) i hele perioden for "
+        "svingningsdetektionen? Svingninger ('oscillation') tjekkes kun, når det er sandt.",
+    )
+    oscillation_window: Optional[List[float]] = Field(
+        None,
+        max_length=100,
+        description="Målinger fra den seneste time, mens anlægget kørte (ældste først). "
+        "Bruges til svingningsdetektion. Udelades den, bruges recent_room_temperatures.",
+        examples=[[22.1, 23.9, 22.0, 23.8, 22.1]],
+    )
     window_open: bool = Field(False, description="Er vinduet åbent? (vindues-sensor)")
     tolerance: Optional[float] = Field(
         None, ge=0.1, le=5.0,

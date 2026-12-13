@@ -183,3 +183,8 @@ button.agent-off { background: #f3f4f7; color: var(--muted); font-weight: 600; }
 #agentCount.zero { background: #eef0f4; color: var(--muted); }
 .room:focus-visible { outline: 3px solid #4c7bd9; outline-offset: 1px; }
 button.open-sc { width: 100%; margin: 4px 0 4px; }
+/* R7: svingninger → afhjælp, genstart, verificér (simuleret) */
+.room .r7 { position: absolute; bottom: 5px; right: 5px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--paused); }
+.room .r7.restarting { background: var(--paused); }
+.room .r7.restart_verifying { border-style: dashed; }
+.agent-banner .r7-banner { color: var(--paused); font-weight: 600; }

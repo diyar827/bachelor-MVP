@@ -22,7 +22,8 @@ logger = get_logger()
 def recommend(data: TemperatureInput, log: bool = True) -> RecommendationResponse:
     room = data.room_temperature
     anomaly_result = anomaly.detect(
-        room, data.recent_room_temperatures, data.hvac_active_minutes, data.hvac_mode
+        room, data.recent_room_temperatures, data.hvac_active_minutes, data.hvac_mode,
+        data.hvac_running, data.oscillation_window,
     )
 
     # Sikker handling ved mistanke om sensor-/anlægsfejl: rør ikke ved noget.
