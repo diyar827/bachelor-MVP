@@ -179,6 +179,8 @@ button.agent-off { background: #f3f4f7; color: var(--muted); font-weight: 600; }
 .log-item.action { border-left: 3px solid var(--paused); padding-left: 6px; }
 .log-item.warning { border-left: 3px solid var(--warn); padding-left: 6px; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+#agentCount { background: var(--paused); }
+#agentCount.zero { background: #eef0f4; color: var(--muted); }
 .room:focus-visible { outline: 3px solid #4c7bd9; outline-offset: 1px; }
 button.open-sc { width: 100%; margin: 4px 0 4px; }
 /* R7: svingninger → afhjælp, genstart, verificér (simuleret) */
@@ -186,53 +188,3 @@ button.open-sc { width: 100%; margin: 4px 0 4px; }
 .room .r7.restarting { background: var(--paused); }
 .room .r7.restart_verifying { border-style: dashed; }
 .agent-banner .r7-banner { color: var(--paused); font-weight: 600; }
-
-/* --- Fælles hændelseslog ---------------------------------------------------------- */
-a.button { display: inline-block; text-decoration: none; font: inherit; padding: 3px 8px; font-size: 12px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
-a.button:hover { border-color: #b9bfcc; }
-input[type="text"], input[type="search"] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; }
-.presets { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.presets button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
-.event-filters { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 12px; color: var(--muted); }
-.event-filters label { display: flex; gap: 4px; align-items: center; }
-.event-filters label.grow { flex: 1 1 100%; }
-.event-filters label.grow input { flex: 1; }
-.event-filters select { padding: 3px 6px; font-size: 12px; }
-.event-counts { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
-.event-counts button { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #f3f4f7; }
-.event-counts button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
-.event-counts button.empty { opacity: .45; }
-.event-actions { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-#eventLog .log { max-height: 460px; }
-.ev { border-bottom: 1px solid var(--line); padding: 6px 2px 6px 8px; font-size: 12px; border-left: 3px solid transparent; }
-.ev:last-child { border-bottom: 0; }
-.ev .row { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
-.ev .what { font-weight: 600; font-size: 13px; }
-.ev p { margin: 2px 0; color: var(--muted); }
-.ev .tags { display: flex; gap: 4px; flex-shrink: 0; }
-.ev .cat { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #eef0f4; color: var(--muted); }
-.ev.sev-handling { border-left-color: var(--paused); }
-.ev.sev-advarsel { border-left-color: var(--warn); }
-.ev.sev-kræver_tekniker { border-left-color: var(--crit); background: #fff6f6; }
-.ev .status { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; }
-.ev .status.open { background: var(--crit); color: #fff; }
-.ev .status.solved { background: #eaf6ef; color: #1f6b48; }
-.ev [data-room] { cursor: pointer; text-decoration: underline dotted; }
-
-/* Kræver tekniker: tydeligt rødt felt øverst */
-.tech-panel { background: #fff; border: 1px solid var(--line); border-left: 5px solid var(--line);
-  border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
-.tech-panel.has-open { border-color: #eaa5a5; border-left-color: var(--crit); background: #fdf1f1; }
-.tech-panel.has-open h2 { color: var(--crit); }
-.tech-panel .panel-head { margin-bottom: 6px; }
-#techList { max-height: 300px; overflow-y: auto; }
-.case { background: #fff; border: 1px solid #f0c4c4; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px;
-  cursor: pointer; font-size: 13px; }
-.case:hover { border-color: var(--crit); }
-.case .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.case p { margin: 3px 0 0; }
-.case .suggest { color: var(--crit); font-weight: 600; }
-.case .meta { color: var(--muted); font-size: 12px; }
-.room-cases { border: 1px solid #f0c4c4; background: #fdf1f1; border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 13px; }
-.room-cases p { margin: 2px 0; }
