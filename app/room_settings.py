@@ -36,6 +36,20 @@ Ventilation = Literal["auto", "on", "off"]
 FAN_LABELS = {"auto": "Auto", "low": "Lav", "medium": "Medium", "high": "Høj", "off": "Stoppet"}
 FAN_RATE = {"low": 0.25, "medium": 0.4, "high": 0.55}  # Maks. °C pr. 10 min
 
+# Danske navne på felterne (fejlbeskeder i API'et og hændelsesloggen)
+FIELD_LABELS = {
+    "desired_setpoint": "Ønsket setpunkt", "heating_setpoint": "Varmesetpunkt",
+    "cooling_setpoint": "Kølesetpunkt", "comfort_min": "Komfort min", "comfort_max": "Komfort max",
+    "standby_heating_setpoint": "Standby varme", "standby_cooling_setpoint": "Standby køl",
+    "hysteresis": "Hysterese", "fan_speed": "Fan speed", "ventilation": "Ventilation",
+    "setpoint_offset": "Setpunktsstiller", "setpoint_offset_range": "Setpunktsstillerens område",
+    "bathroom_setpoint": "Badeværelse setpunkt", "bathroom_standby_setpoint": "Badeværelse standby",
+    "bathroom_hysteresis": "Badeværelse hysterese",
+    "heating_enabled": "Varme", "cooling_enabled": "Køling",
+    "standby_enabled": "Standby", "floor_heating_enabled": "Gulvvarme",
+}
+K_FIELDS = {"setpoint_offset", "setpoint_offset_range"}  # Angives i K (kelvin), ikke °C
+
 
 def _limit(name: str, default: Optional[float] = None):
     low, high, _ = config.SETTINGS_LIMITS[name]

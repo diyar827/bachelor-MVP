@@ -15,6 +15,10 @@ For hvert tick:
    Genstarten er simuleret og ikke forbundet til et rigtigt anlæg.)
 5. Anomalier bliver til alarmer. Ved manual_review låses værelset: anlægget slukkes,
    indtil en medarbejder har kvitteret for alarmen. Systemet gør aldrig selv noget risikabelt.
+
+Alle hændelser (styringsskift, agent, alarmer, vinduer, scenarier, indstillinger, mail og
+system) skrives til den fælles hændelseslog i app/events.py (`hotel.events`). Styringen
+logges KUN, når handlingen skifter, så 404 værelser × ticks ikke drukner loggen.
 """
 
 import hashlib
@@ -29,9 +33,10 @@ from typing import Dict, List, Optional
 
 from app import anomaly, service
 from app.agent import WindowAgent
+from app.events import TECHNICIAN, WHOLE_HOTEL, Event, EventLog, temp
 from app.notifier import notifier
 from app.room_settings import (
-    FAN_LABELS, FAN_RATE, RoomSettings, RoomSettingsUpdate, apply_settings, climate_mode,
+    FAN_LABELS, FAN_RATE, FIELD_LABELS, K_FIELDS, RoomSettings, RoomSettingsUpdate, apply_settings, climate_mode,
     effective_fan, ventilation_on, bathroom_target, floor_heating_should_run,
 )
 from app.logging_config import get_logger
@@ -86,6 +91,38 @@ WEATHER_SCENARIOS = {
     "heatwave": (24, 12.0, "Hedebølge"),
     "cold_snap": (24, -12.0, "Kuldeperiode"),
 }
+# Hvilken model der traf styringsbeslutningen (kilde i hændelsesloggen)
+MODEL_SOURCES = {"rules": "regelbaseret styring", "decision_tree": "beslutningstræ"}
+ANOMALY_LABELS = {
+    "window_sensor_fault": "vinduessensor fejl",
+    "very_cold": "meget koldt",
+    "very_hot": "meget varmt",
+    "sensor_out_of_range": "urealistisk måling",
+    "sudden_change": "pludseligt spring",
+    "no_response": "ingen reaktion fra anlægget",
+    "oscillation": "temperaturen svinger",
+    "oscillation_persistent": "svingninger efter genstart",
+}
+# Konkret forslag til teknikeren, når værelset går i manuel kontrol (første match vinder)
+TECHNICIAN_HINTS = [
+    ("sensor_out_of_range", "Kontrollér temperatursensoren i værelse {n}: den måler {t}, hvilket er urealistisk."),
+    ("sudden_change", "Kontrollér temperatursensoren i værelse {n}: målingen sprang pludseligt."),
+    ("no_response", "Kontrollér varme-/køleanlægget i værelse {n}: temperaturen reagerer ikke, selvom det kører. "
+                    "Tjek også, om et vindue står åbent."),
+]
+ACTION_SENTENCES = {
+    "heat": "varmes op",
+    "cool": "køles ned",
+    "maintain": "holder temperaturen",
+    "off": "slukker anlægget",
+}
+ACTION_RESULTS = {
+    "heat": "Anlægget varmer (simuleret)",
+    "cool": "Anlægget køler (simuleret)",
+    "maintain": "Anlægget holder temperaturen (simuleret)",
+    "off": "Anlægget er slukket (simuleret)",
+    "manual_review": "Anlægget er slukket (manuel kontrol)",
+}
 
 
 def load_room_numbers(path: Path = ROOMS_FILE) -> List[str]:
@@ -102,6 +139,8 @@ class Alert:
     severity: str
     message: str
     acknowledged: bool = False
+    acknowledged_by: Optional[str] = None
+    acknowledged_at: Optional[str] = None
 
 
 @dataclass
@@ -197,6 +236,7 @@ class Hotel:
     def __init__(self, room_numbers: Optional[List[str]] = None, season: str = "vinter",
                  random_windows: bool = False):
         self.lock = threading.RLock()
+        self.events = EventLog()  # Den fælles hændelseslog (app/events.py)
         self.agent = WindowAgent()
         self.random_windows = random_windows  # Tilfældige vindueshændelser fra "gæster"
         self.reset(room_numbers, season)
@@ -218,7 +258,49 @@ class Hotel:
         self.rng = random.Random(1)
         self.window_rng = random.Random(2)
         self.agent.reset()
-        logger.info("SIMULERING nulstillet: %d værelser, årstid=%s", len(self.rooms), self.season)
+        self.events.reset()
+        self.log("system", "info",
+                 f"Simuleringen er nulstillet med {len(self.rooms)} værelser og årstiden {self.season}.",
+                 resultat="Ny, fiktiv start: alle værelser, alarmer og hændelser er startet forfra.",
+                 kilde="system")
+
+    # --- Hændelseslog ----------------------------------------------------------------
+
+    def log(self, kategori: str, alvorlighed: str, haendelse: str, room: Optional["Room"] = None,
+            **fields) -> Event:
+        """Skriv én hændelse til den fælles log (med simuleret tid, værelse og etage)."""
+        return self.events.add(
+            kategori, alvorlighed, haendelse,
+            vaerelse=room.number if room else WHOLE_HOTEL,
+            etage=room.floor if room else None,
+            sim_time=self.sim_time, **fields,
+        )
+
+    @property
+    def model_source(self) -> str:
+        return MODEL_SOURCES.get(self.decision_model, self.decision_model)
+
+    def resolve_case(self, event_id: int, af: str = "Tekniker", note: str = "") -> Event:
+        """Markér en kræver_tekniker-sag som håndteret. Rejser KeyError, hvis den ikke er åben.
+
+        Værelsets tilstand ændres ikke: en manuel kontrol ophæves stadig kun ved at
+        kvittere for værelsets alarmer.
+        """
+        with self.lock:
+            case = self.events.resolve(event_id, af, self.sim_time, note)
+            self._log_case_resolved(case, af, "markeret som håndteret" + (f" ({note})" if note else ""))
+            return case
+
+    def _log_case_resolved(self, case: Event, af: str, how: str) -> None:
+        room = self.rooms.get(case.vaerelse)
+        self.log(
+            "tekniker", "handling",
+            f"Sagen #{case.id} for værelse {case.vaerelse} er løst: {how} af {af}.",
+            room,
+            aarsag=f"Sagen gjaldt: {case.haendelse}",
+            resultat="Sagen er lukket og fjernet fra listen \"Kræver tekniker\".",
+            kilde="tekniker",
+        )
 
     # --- Vejret ----------------------------------------------------------------
 
@@ -263,7 +345,10 @@ class Hotel:
             if self.weather:
                 self.weather_ticks_left -= 1
                 if self.weather_ticks_left <= 0:
-                    logger.info("SCENARIE slut: %s", self.weather)
+                    self.log("vejr", "info",
+                             f"Vejrscenariet {WEATHER_SCENARIOS[self.weather][2]} er slut.",
+                             resultat="Udetemperaturen følger igen den normale døgnkurve.",
+                             kilde="simulering")
                     self.weather = None
             self.sim_time += timedelta(minutes=TICK_MINUTES)
 
@@ -343,10 +428,21 @@ class Hotel:
         if room.window_open:
             if self.window_rng.random() < P_WINDOW_CLOSE:
                 room.window_open = False
-                logger.info("VINDUE lukket (tilfældig hændelse): værelse %s", room.number)
+                self._log_window(room, False, "tilfældig hændelse: en gæst lukkede det")
         elif room.occupied and 7 <= hour < 22 and self.window_rng.random() < P_WINDOW_OPEN:
             room.window_open = True
-            logger.info("VINDUE åbnet (tilfældig hændelse): værelse %s", room.number)
+            self._log_window(room, True, "tilfældig hændelse: en gæst åbnede det")
+
+    def _log_window(self, room: Room, is_open: bool, how: str) -> None:
+        if room.window_sensor_fault:
+            result = "Vinduessensoren er defekt, så hverken styringen eller agenten kan se det."
+        elif self.agent.enabled:
+            result = "Agenten vurderer vinduet i næste skridt."
+        else:
+            result = "Agenten er stoppet, så A/C påvirkes ikke automatisk."
+        self.log("vindue", "info",
+                 f"Vinduet i værelse {room.number} er {'åbnet' if is_open else 'lukket'} ({how}).",
+                 room, resultat=result, kilde="simulering")
 
     def temperature_input(self, room: Room, outdoor: Optional[float] = None,
                           forecast: Optional[List[float]] = None) -> TemperatureInput:
@@ -436,10 +532,10 @@ class Hotel:
         )
 
         if action != room.action:
-            logger.info(
-                "HANDLING værelse %s: %s -> %s (%.1f °C)",
-                room.number, room.action, action, room.reading,
-            )
+            if action == "manual_review":
+                self._open_manual_review_case(room, result)
+            else:
+                self._log_control_change(room, action, recommended, adjustment, explanation)
         if action in ("heat", "cool") and action == room.action:
             room.hvac_active_ticks += 1
         elif action in ("heat", "cool"):
@@ -466,11 +562,58 @@ class Hotel:
         # Hvor længe har anlægget kørt uafbrudt? (bruges til svingningsdetektion)
         room.hvac_on_ticks = room.hvac_on_ticks + 1 if room.ac_status == "on" else 0
 
+    def _log_control_change(self, room: Room, action: str, recommended: float,
+                            adjustment: float, explanation: str) -> None:
+        """Styringen skifter handling (fx varme → køl). Logges én gang pr. skift."""
+        if room.reading < recommended - 0.05:
+            relation = "under"
+        elif room.reading > recommended + 0.05:
+            relation = "over"
+        else:
+            relation = "lig med"
+        verb = ACTION_SENTENCES.get(action, action)
+        result = ACTION_RESULTS.get(action, action)
+        if action in ("heat", "cool"):
+            result += f", regulering {adjustment:+.1f} °C i dette skridt".replace(".", ",")
+        previous = ACTION_RESULTS.get(room.action, room.action).split(" (")[0].lower()
+        self.log(
+            "styring", "handling" if action in ("heat", "cool") else "info",
+            f"Værelse {room.number} {verb}: {temp(room.reading)} er {relation} anbefalet "
+            f"{temp(recommended)} ({self.model_source}).",
+            room,
+            aarsag=explanation.strip(),
+            resultat=f"{result}. Før: {previous}.",
+            kilde=self.model_source,
+        )
+
+    def _open_manual_review_case(self, room: Room, result) -> None:
+        """Værelset går i manuel kontrol: systemet kan ikke selv løse problemet."""
+        labels = ", ".join(ANOMALY_LABELS.get(t, t) for t in result.anomaly_types) or "ukendt årsag"
+        hint = next(
+            (text for t, text in TECHNICIAN_HINTS if t in result.anomaly_types),
+            "Kontrollér værelse {n}: mål temperaturen manuelt, og tjek sensor og anlæg.",
+        )
+        self.log(
+            "styring", TECHNICIAN,
+            f"Værelse {room.number} er sat i manuel kontrol, fordi målingerne ser upålidelige "
+            f"ud ({labels}).",
+            room,
+            aarsag=" ".join(result.alerts) or result.explanation,
+            resultat="Anlægget er slukket (sikker tilstand), indtil en tekniker kvitterer for alarmen.",
+            forsoegt="Systemet har slukket anlægget, oprettet en alarm og regulerer ikke selv videre "
+                     "på upålidelige data.",
+            forslag=hint.format(n=room.number, t=temp(room.reading)),
+            kilde=self.model_source,
+            noegle="manual_review",
+        )
+
     def _tick_scenario(self, room: Room) -> None:
         if room.scenario and room.scenario_ticks_left is not None:
             room.scenario_ticks_left -= 1
             if room.scenario_ticks_left <= 0:
-                logger.info("SCENARIE slut: værelse %s %s", room.number, room.scenario)
+                self.log("scenarie", "info",
+                         f"Scenariet \"{ROOM_SCENARIOS[room.scenario][1]}\" på værelse {room.number} er slut.",
+                         room, resultat="Værelset kører igen uden indlagt fejl.", kilde="simulering")
                 room.scenario = None
 
     # --- Alarmer ---------------------------------------------------------------
@@ -482,10 +625,12 @@ class Hotel:
             for a in self.alerts
         )
 
-    def raise_alert(self, room: Room, anomaly_type: str, message: str) -> None:
-        self._raise_alert(room, anomaly_type, message)
+    def raise_alert(self, room: Room, anomaly_type: str, message: str,
+                    kilde: Optional[str] = None) -> None:
+        self._raise_alert(room, anomaly_type, message, kilde)
 
-    def _raise_alert(self, room: Room, anomaly_type: str, message: str) -> None:
+    def _raise_alert(self, room: Room, anomaly_type: str, message: str,
+                     kilde: Optional[str] = None) -> None:
         already_open = any(
             a.room == room.number and a.type == anomaly_type and not a.acknowledged
             for a in self.alerts
@@ -503,22 +648,64 @@ class Hotel:
         )
         self.next_alert_id += 1
         self.alerts.append(alert)
-        logger.warning("ALARM #%d værelse %s: %s", alert.id, room.number, message)
-        notifier.notify_alert(alert, room)  # Mail (hvis sat op i .env)
+        level = "advarsel" if severity == "warning" else "kritisk"
+        self.log(
+            "alarm", "advarsel",
+            f"Alarm #{alert.id} er oprettet for værelse {room.number}: "
+            f"{ANOMALY_LABELS.get(anomaly_type, anomaly_type)} ({level}).",
+            room, aarsag=message,
+            resultat="Alarmen vises i dashboardet og afventer kvittering. Mail sendes, hvis det er sat op.",
+            kilde=kilde or self.model_source,
+        )
+        # Mail (hvis sat op i .env). Resultatet logges, når mailen er sendt eller fejlet.
+        notifier.watch(alert, self._mail_logger(alert, room))
+        notifier.notify_alert(alert, room)
 
-    def acknowledge(self, alert_id: int) -> Alert:
-        """Kvittér for en alarm. Er alle værelsets alarmer kvitteret, låses det op."""
+    def _mail_logger(self, alert: Alert, room: Room):
+        def on_result(status: str, detail: Optional[str]) -> None:
+            if status == "sent":
+                self.log("mail", "info", f"Mail om alarm #{alert.id} for værelse {room.number} er sendt.",
+                         room, resultat=f"Sendt til {detail}." if detail else "Sendt.", kilde="system")
+            else:
+                self.log("mail", "advarsel",
+                         f"Mail om alarm #{alert.id} for værelse {room.number} blev ikke sendt.",
+                         room, aarsag=detail or "", resultat="Alarmen ses stadig i dashboardet.",
+                         kilde="system")
+        return on_result
+
+    def acknowledge(self, alert_id: int, af: str = "Tekniker") -> Alert:
+        """Kvittér for en alarm. Er alle værelsets alarmer kvitteret, låses det op,
+        og værelsets åbne kræver_tekniker-sager markeres som løst."""
         with self.lock:
             alert = next(a for a in self.alerts if a.id == alert_id)
+            already = alert.acknowledged
             alert.acknowledged = True
+            if not already:
+                alert.acknowledged_by = af
+                alert.acknowledged_at = self.sim_time.strftime("%d-%m %H:%M")
             room = self.rooms.get(alert.room)
-            if room and not any(
-                a.room == room.number and not a.acknowledged for a in self.alerts
-            ):
+            remaining = [a for a in self.alerts if a.room == alert.room and not a.acknowledged]
+            if room and not remaining:
+                was_locked = room.locked
                 room.locked = False
                 room.action = "maintain"
                 room.hvac_active_ticks = 0
-            logger.info("ALARM #%d kvitteret (værelse %s)", alert_id, alert.room)
+                result = ("Alle værelsets alarmer er kvitteret. Manuel kontrol er ophævet, og "
+                          "temperaturstyringen genoptages." if was_locked
+                          else "Alle værelsets alarmer er kvitteret.")
+            else:
+                result = f"Værelset har stadig {len(remaining)} åben(e) alarm(er)."
+            if not already:
+                self.log(
+                    "alarm", "handling",
+                    f"Alarm #{alert.id} for værelse {alert.room} er kvitteret af {af} "
+                    f"kl. {alert.acknowledged_at} (simuleret tid).",
+                    room, aarsag=alert.message, resultat=result, kilde="tekniker",
+                )
+            if room and not remaining:
+                for case in self.events.open_for_room(room.number):
+                    self.events.resolve(case.id, af, self.sim_time, "Kvitteret for værelsets alarmer")
+                    self._log_case_resolved(case, af, "teknikeren har kvitteret for værelsets alarmer")
             return alert
 
     # --- Scenarier og indstillinger -----------------------------------------------
@@ -528,14 +715,21 @@ class Hotel:
             room = self.rooms[number]
             room.scenario = scenario
             room.scenario_ticks_left = ROOM_SCENARIOS[scenario][0]
-            logger.info("SCENARIE start: værelse %s %s", number, scenario)
+            ticks, label = ROOM_SCENARIOS[scenario]
+            self.log("scenarie", "handling",
+                     f"Scenariet \"{label}\" er startet på værelse {number}.",
+                     room, resultat=f"Fejlen er lagt ind i simuleringen i {ticks * TICK_MINUTES} min.",
+                     kilde="simulering")
 
     def stop_room_scenario(self, number: str) -> None:
         """Afslut et scenarie før tid, fx 'luk vinduet'."""
         with self.lock:
             room = self.rooms[number]
             if room.scenario:
-                logger.info("SCENARIE stoppet manuelt: værelse %s %s", number, room.scenario)
+                self.log("scenarie", "info",
+                         f"Scenariet \"{ROOM_SCENARIOS[room.scenario][1]}\" på værelse {number} er "
+                         "stoppet manuelt.",
+                         room, resultat="Værelset kører igen uden indlagt fejl.", kilde="tekniker")
             room.scenario = None
             room.scenario_ticks_left = 0
 
@@ -551,7 +745,11 @@ class Hotel:
             room = self.rooms[number]
             room.agent_state = state
             if state == "restarting" and OSCILLATION_SCENARIOS.get(room.scenario):
-                logger.info("SCENARIE repareret af genstart: værelse %s %s", number, room.scenario)
+                self.log("scenarie", "info",
+                         f"Scenariet \"{ROOM_SCENARIOS[room.scenario][1]}\" på værelse {number} er "
+                         "afsluttet af agentens genstart.",
+                         room, resultat="I dette demo-scenarie fjerner genstarten fejlen.",
+                         kilde="simulering")
                 room.scenario = None
                 room.scenario_ticks_left = 0
             room.action, room.adjustment, room.hvac_active_ticks = "off", 0.0, 0
@@ -580,9 +778,9 @@ class Hotel:
         with self.lock:
             self.rooms[number].hvac_on_ticks = 0
 
-    def set_hysteresis(self, number: str, value: float) -> float:
+    def set_hysteresis(self, number: str, value: float, kilde: str = "agent (regel R7)") -> float:
         """Simuleret kommando: ændr værelsets hysterese (valideres som i systemcenteret)."""
-        return self.update_settings(number, RoomSettingsUpdate(hysteresis=value)).hysteresis
+        return self.update_settings(number, RoomSettingsUpdate(hysteresis=value), kilde).hysteresis
 
     def recommend_for(self, number: str):
         """Hent en frisk temperaturanbefaling for et værelse (uden at ændre noget)."""
@@ -591,17 +789,28 @@ class Hotel:
 
     # --- Systemcenter: indstillinger ----------------------------------------------------
 
-    def update_settings(self, number: str, update: RoomSettingsUpdate) -> RoomSettings:
+    def update_settings(self, number: str, update: RoomSettingsUpdate,
+                        kilde: str = "tekniker") -> RoomSettings:
         """Validér og gem nye indstillinger. Ændrer kun simuleringen. Rejser ValueError ved fejl."""
         with self.lock:
             room = self.rooms[number]
             new = update.merged(room.settings)  # Validerer hele kombinationen
-            changed = {
-                k: v for k, v in new.model_dump().items() if room.settings.model_dump()[k] != v
-            }
+            old = room.settings.model_dump()
+            changed = {k: (old[k], v) for k, v in new.model_dump().items() if old[k] != v}
             room.settings = new
             room.target = new.desired_setpoint
-            logger.info("SYSTEMCENTER værelse %s: %s", number, changed or "ingen ændringer")
+            if changed:
+                self.log(
+                    "indstillinger", "handling",
+                    f"Indstillingerne for værelse {number} er ændret"
+                    + (" af agenten: " if kilde.startswith("agent") else " i systemcenteret: ")
+                    + "; ".join(_setting_change(k, a, b) for k, (a, b) in changed.items()) + ".",
+                    room,
+                    aarsag="Ændret af agenten (midlertidig afhjælpning)" if kilde.startswith("agent")
+                    else "Ændret manuelt i systemcenteret",
+                    resultat="Gemt (kun i simuleringen). Styringen bruger de nye værdier fra næste skridt.",
+                    kilde=kilde,
+                )
             return new
 
     def device_status(self, room: Room) -> dict:
@@ -680,29 +889,76 @@ class Hotel:
     def set_window(self, number: str, is_open: bool) -> None:
         """Simulér at en gæst åbner eller lukker vinduet."""
         with self.lock:
-            self.rooms[number].window_open = is_open
-            logger.info("VINDUE %s (manuelt): værelse %s", "åbnet" if is_open else "lukket", number)
+            room = self.rooms[number]
+            if room.window_open == is_open:
+                return  # Ingen ændring, intet at logge
+            room.window_open = is_open
+            self._log_window(room, is_open, "manuelt i dashboardet")
 
     def set_window_sensor_fault(self, number: str, fault: bool) -> None:
         """Simulér at vinduessensoren svigter (melder ingen gyldig værdi) eller repareres."""
         with self.lock:
-            self.rooms[number].window_sensor_fault = fault
-            logger.info("VINDUESSENSOR %s: værelse %s", "fejl" if fault else "repareret", number)
+            room = self.rooms[number]
+            if room.window_sensor_fault == fault:
+                return
+            room.window_sensor_fault = fault
+            if fault:
+                self.log("sensor", "advarsel",
+                         f"Vinduessensoren i værelse {number} er gået i fejl (simuleret) og melder "
+                         "ingen gyldig værdi.",
+                         room, resultat="Agenten vurderer sensoren i næste skridt (regel R4)."
+                         if self.agent.enabled else "Agenten er stoppet og reagerer ikke.",
+                         kilde="simulering")
+            else:
+                self.log("sensor", "info",
+                         f"Vinduessensoren i værelse {number} er repareret og melder igen en gyldig værdi.",
+                         room, resultat="Agenten overvåger vinduet normalt igen.", kilde="tekniker")
 
     def start_weather(self, scenario: str) -> None:
         with self.lock:
             self.weather = scenario
             self.weather_ticks_left = WEATHER_SCENARIOS[scenario][0]
-            logger.info("SCENARIE start: %s", scenario)
+            ticks, change, label = WEATHER_SCENARIOS[scenario]
+            self.log("vejr", "handling",
+                     f"Vejrscenariet {label} er startet for hele hotellet.",
+                     aarsag=f"Udetemperaturen ændres {change:+.0f} °C i {ticks * TICK_MINUTES // 60} timer.",
+                     resultat="Styringen og ML-modellerne ser det i udetemperaturen og vejrudsigten.",
+                     kilde="tekniker")
 
     def set_decision_model(self, model: str) -> None:
         with self.lock:
+            if model == self.decision_model:
+                return
+            before = self.model_source
             self.decision_model = model
-            logger.info("MODEL skiftet: handlinger vælges nu af %s", model)
+            self.log("system", "handling",
+                     f"Styringsmodellen er skiftet fra {before} til {self.model_source}.",
+                     resultat=f"Handlingerne (heat/cool/maintain/off) vælges nu af {self.model_source}.",
+                     kilde="tekniker")
+
+    def set_running(self, running: bool, speed: Optional[float] = None) -> None:
+        with self.lock:
+            if speed is not None:
+                self.speed = speed
+            if running == self.running:
+                return
+            self.running = running
+            self.log("system", "info",
+                     f"Simuleringen er {'startet' if running else 'sat på pause'}.",
+                     resultat=f"{self.speed:g} ticks pr. sekund (1 tick = {TICK_MINUTES} min)."
+                     if running else "Tiden står stille, indtil simuleringen startes igen.",
+                     kilde="tekniker")
 
     def set_occupied(self, number: str, occupied: bool) -> None:
         with self.lock:
-            self.rooms[number].occupied = occupied
+            room = self.rooms[number]
+            if room.occupied == occupied:
+                return
+            room.occupied = occupied
+            self.log("indstillinger", "info",
+                     f"Værelse {number} er nu markeret som {'optaget' if occupied else 'ledigt'}.",
+                     room, resultat="Komfort-tilstand." if occupied or not room.settings.standby_enabled
+                     else "Standby-tilstand (sparer energi).", kilde="tekniker")
 
     # --- Til dashboardet ---------------------------------------------------------
 
@@ -752,6 +1008,7 @@ class Hotel:
                 "agent_state": r.agent_state,
                 "agent_last": r.agent_last,
                 "agent_events": self.agent.events_for(r.number, limit=10),
+                "open_cases": [e.as_dict() for e in self.events.open_for_room(r.number)],
                 "energy_kwh": round(r.energy_kwh, 2),
                 "models": r.models,
                 "history": r.history,
@@ -798,8 +1055,37 @@ class Hotel:
                 ],
                 "alerts": [a.__dict__ for a in reversed(self.alerts)],
                 "agent": self.agent.status(),
+                # Kun de nyeste hændelser og de åbne sager, ikke hele loggen (se /api/events)
+                "events": {
+                    "latest": self.events.latest(20),
+                    "total": self.events.total_logged,
+                    "in_memory": len(self.events),
+                },
+                "technician": {
+                    "open_count": self.events.open_count,
+                    "open": self.events.open_cases_list(limit=50),
+                },
                 "random_windows": self.random_windows,
             }
+
+
+def _setting_change(key: str, before, after) -> str:
+    """'Hysterese fra 1,0 °C til 1,5 °C' eller 'Køling slået fra'."""
+    label = FIELD_LABELS.get(key, key)
+    if isinstance(after, bool):
+        return f"{label} slået {'til' if after else 'fra'}"
+    return f"{label} fra {_setting_text(key, before)} til {_setting_text(key, after)}"
+
+
+def _setting_text(key: str, value) -> str:
+    """Formatér en indstilling til loggen: 21.5 → '21,5 °C', True → 'til'."""
+    if isinstance(value, bool):
+        return "til" if value else "fra"
+    if isinstance(value, (int, float)):
+        unit = "K" if key in K_FIELDS else "°C"
+        return f"{value:.1f}".replace(".", ",") + f" {unit}"
+    return {"auto": "auto", "on": "til", "off": "fra", "low": "lav", "medium": "medium",
+            "high": "høj"}.get(value, str(value))
 
 
 # Én delt simulering for hele API'et (med tilfældige vindueshændelser slået til)

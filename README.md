@@ -43,7 +43,9 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
   seneste handling med forklaring, og knapperne **Åbn/Luk vinduet** og **Simulér sensorfejl (vindue)**.
   Du kan også starte scenarierne *Sensorfejl*, *Anlæg virker ikke*, *Varme sidder fast på fuld*,
   *Temperaturen svinger* og *Temperaturen svinger (genstart hjælper ikke)*.
-- **Agentens hændelseslog** – tidspunkt, værelse, hændelse, beslutning, resultat og regel.
+- **Kræver tekniker** (rødt felt øverst) – alt, systemet ikke selv kan løse, med årsag, hvad der er
+  forsøgt, og et konkret forslag. Klik for at se værelset. Se [Hændelseslog](#hændelseslog-og-kræver-tekniker).
+- **Hændelseslog** – én fælles log for hele prototypen, med filtre, antal pr. kategori og CSV-eksport.
 - **Alarmer** – nye anomalier dukker op her. Et værelse i "manuel kontrol" får slukket anlægget,
   indtil du trykker **Kvittér** på dets alarmer. Systemet gør aldrig selv noget risikabelt.
 - **✓ Kør tests** – kører alle automatiske tests og viser resultatet.
@@ -161,6 +163,67 @@ gå ud over det tilladte område. Ugyldige værdier giver en dansk fejlbesked, o
    *"A/C sat på pause, fordi vinduet er åbent (A/C'en kølede, og sensoren er gyldig)"*.
 4. Tryk **Luk vinduet**. Styringen genoptages efter den forsinkelse, der er valgt under Agent.
 5. Tryk **Simulér sensorfejl (vindue)**: du får en advarsel, og agenten gør ikke noget automatisk.
+
+## Hændelseslog og "Kræver tekniker"
+
+Alt, hvad der sker i prototypen, skrives til én fælles hændelseslog (`app/events.py`). Hver
+hændelse er skrevet i hele sætninger med **hvad** der skete, **årsag** og **resultat**, fx:
+
+> Værelse 312 varmes op: 19,4 °C er under anbefalet 21,5 °C (regelbaseret styring).
+
+Hver hændelse har: id, simuleret tid, værelse (`-` = hele hotellet), etage, kategori, alvorlighed,
+hændelse, årsag, resultat, kilde og evt. regel. Python-loggeren skriver stadig, men ud fra den
+samme hændelse. Loggen holder de nyeste 5.000 hændelser i hukommelsen.
+
+| Kategori | Hvad logges |
+|---|---|
+| `styring` | Start af opvarmning/nedkøling, hold og sluk, **kun når handlingen skifter** (med rumtemperatur, anbefalet temperatur og model) |
+| `agent` | Reglerne R1–R7 med regel og verificeret resultat |
+| `alarm` | Alarm oprettet (type og alvorlighed) og kvitteret (af hvem og hvornår) |
+| `tekniker` | En sag er løst (kvittering eller "Markér som håndteret") |
+| `vindue` / `sensor` | Vindue åbnet/lukket (tilfældigt eller manuelt), vinduessensor i fejl/repareret |
+| `scenarie` / `vejr` | Start, slut og manuelt stop |
+| `indstillinger` | Ændringer i systemcenteret: hvilke felter, fra og til (også agentens midlertidige hysterese) |
+| `mail` | Mail sendt, fejlet eller sprunget over |
+| `system` | Nulstilling, modelskift, simulering startet/pauset, agent startet/stoppet |
+
+**Alvorlighed:** `info`, `handling`, `advarsel` og `kræver_tekniker`.
+**Kilde:** regelbaseret styring, beslutningstræ, agent (regel Rx), tekniker, simulering eller system.
+
+### Kræver tekniker
+
+Alvorligheden `kræver_tekniker` bruges, når systemet **ikke** selv kan løse problemet:
+
+- værelset går i manuel kontrol (`manual_review`, fx sensorfejl eller ingen reaktion),
+- vinduessensoren er ugyldig (R4),
+- en agenthandling kunne ikke verificeres (resultat "FEJL: …"),
+- agenten giver op (R7: svingningerne fortsætter efter genstart eller under cooldown).
+
+Hver sag har en årsag, hvad systemet allerede har forsøgt, et konkret forslag (fx *"Kontrollér
+vinduessensoren i værelse 214"*) og status **åben/løst**. Samme problem på samme værelse giver kun
+én åben sag. Sagen løses, når teknikeren kvitterer for alle værelsets alarmer, eller med knappen
+**Markér som håndteret**. Løsningen logges som en `tekniker`-hændelse. "Markér som håndteret" ændrer
+ikke værelsets tilstand: en manuel kontrol ophæves stadig kun ved at kvittere for alarmerne.
+
+### Filtre
+
+I dashboardet kan du filtrere på kategori, alvorlighed, etage, værelsesnummer og fritekst, og vælge
+**Kun åbne sager**. Hurtigknapperne er *Alle*, *Kun fejl og advarsler*, *Kun kræver tekniker*,
+*Kun styring* og *Kun agent*. Antal pr. kategori vises som knapper (klik for at filtrere). Filtrene
+huskes, når siden opdaterer (også ved genindlæsning). Værelsespanelet viser hele værelsets historik
+fra den fælles log med de samme filtre. **Download CSV** henter de filtrerede hændelser.
+
+### Afprøv det
+
+1. Start dashboardet og tryk **Ét skridt** et par gange.
+2. Klik på et værelse, og vælg **Simulér sensorfejl (vindue)** (eller scenariet *Sensorfejl*).
+3. Tryk **Ét skridt**. Sagen dukker op under **Kræver tekniker** med forslag til teknikeren.
+4. Tryk **Kvittér** på værelsets alarm (eller **Markér som håndteret**). Sagen forsvinder, og
+   løsningen ses i hændelsesloggen under kategorien *Tekniker*.
+5. Vælg **Kun styring** for at se varme/køl-skiftene, eller søg fx på `R4`.
+
+Et døgn med normal drift (404 værelser, tilfældige vinduer, vinter) giver omkring 1.900 hændelser,
+dvs. under 5 pr. værelse. Testen i `tests/test_events.py` sikrer, at det holder sig under 10.
 
 ## Agenten: sluk A/C ved åbent vindue
 
@@ -325,6 +388,7 @@ app/
   hotel.py           Simulering af hele hotellet: fiktive værelser, vinduer, fysik, scenarier, alarmer
   room_settings.py   Systemcenterets indstillinger: validering og hvordan de bruges i styringen
   agent.py           Agenten: overvåger vinduer og sætter A/C på pause (faste regler, simuleret)
+  events.py          Den fælles hændelseslog: kategorier, alvorlighed, sager, filtre og CSV
   notifier.py        Sender mail ved nye alarmer (opsætning i .env)
   logging_config.py  Logning af anbefalinger, anomalier og handlinger
   main.py            FastAPI: API-endpoints og dashboard
@@ -396,13 +460,19 @@ der forhindrer en genstart, og at 24 simulerede timer uden scenarier ikke giver 
 API'et, agentens reaktion, når vinduet åbnes under køling, værelsesskemaet (ventiler, spjæld,
 badeværelse og gulvvarme) og at et roligt døgn ikke giver falske alarmer. `tests/test_context_menu.py` tjekker
 højrekliksmenuen og åbner systemcenteret i en rigtig browser (springes over, hvis Playwright og
-Chrome/Chromium ikke er installeret).
+Chrome/Chromium ikke er installeret). `tests/test_events.py` tester den fælles hændelseslog: at hver
+kategori logges, at et skift varme→køl logges én gang, kræver tekniker-sager ved manual_review, R4 og
+fejlede handlinger og at de løses ved kvittering, alle filtre på `/api/events` (enkeltvis og
+kombineret), CSV-eksporten og at 24 timers normal drift giver et rimeligt antal hændelser.
 
 ## Dashboard-API
 
 | Metode | Endpoint | Beskrivelse |
 |---|---|---|
-| GET | `/api/state` | Overblik: tid, vejr, alle værelser og alarmer |
+| GET | `/api/state` | Overblik: tid, vejr, alle værelser og alarmer, de 20 nyeste hændelser og åbne tekniker-sager |
+| GET | `/api/events` | Den fælles hændelseslog. Filtre: `kategori`, `alvorlighed` (begge kommasepareret), `vaerelse`, `etage`, `kun_aabne`, `fra`/`til` (simuleret tid, fx `2026-12-08T06:00`), `soeg`, `limit` |
+| GET | `/api/events.csv` | De samme filtre som CSV (semikolon, åbner i Excel) |
+| POST | `/api/events/{id}/resolve` | "Markér som håndteret": `{"af": "Kim", "note": "Sensor skiftet"}` |
 | GET | `/api/rooms/{nummer}` | Ét værelse med temperaturhistorik |
 | POST | `/api/simulation/start` / `stop` / `step` / `reset` | Styr simuleringen |
 | POST | `/api/rooms/{nummer}/scenario` | Start et scenarie på et værelse |
@@ -413,12 +483,12 @@ Chrome/Chromium ikke er installeret).
 | POST | `/api/rooms/{nummer}/window-sensor` | Simulér fejl på vinduessensoren: `{"fault": true}` |
 | POST | `/api/agent/start` / `stop` | Start eller stop agenten |
 | POST | `/api/agent/settings` | `{"resume_delay_minutes": 30, "random_windows": true}` |
-| GET | `/api/agent/events?room=104` | Agentens hændelseslog (evt. for ét værelse) |
+| GET | `/api/agent/events?room=104` | Agentens egen liste (bevaret; samme hændelser findes i `/api/events?kategori=agent`) |
 | POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt |
 | POST | `/api/simulation/model` | Vælg regler eller beslutningstræ |
 | GET | `/api/models` | Info om modellerne og hele beslutningstræet |
 | POST | `/api/weather` | Start hedebølge eller kuldeperiode |
-| POST | `/api/alerts/{id}/acknowledge` | Kvittér for en alarm |
+| POST | `/api/alerts/{id}/acknowledge?af=Kim` | Kvittér for en alarm (løser værelsets sager, når alle alarmer er kvitteret) |
 | GET | `/api/email/status` | Er mail sat op, og hvor mange er sendt |
 | POST | `/api/email/test` | Send en testmail |
 | POST | `/api/tests/run` | Kør de automatiske tests |
