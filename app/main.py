@@ -63,7 +63,9 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.get("/", include_in_schema=False)
 def dashboard() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+    # no-cache: browseren henter altid den nyeste side, og ?v= i script-links sørger for,
+    # at den ikke blander ny HTML med en gammel app.js fra cachen.
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 # --- Oprindelige endpoints ------------------------------------------------------
