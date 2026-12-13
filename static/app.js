@@ -33,6 +33,8 @@ let state = null;
 let scenarios = { room: {}, weather: {} };
 let selected = null;
 let detail = null;
+let detailLogOpen = false; // "Tidligere hændelser" forbliver åben mellem opdateringer
+let detailLogRoom = null;
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -211,6 +213,37 @@ function renderModels(r) {
     </div>`;
 }
 
+// Dashboardet tegnes forfra hvert sekund. Uden hjælp herunder springer en
+// scrollbar liste tilbage til toppen ved hver opdatering. preserveScroll
+// husker det første synlige element og dets placering, kører render-funktionen
+// og scroller derefter, så det samme element står samme sted igen. Står
+// brugeren helt øverst (nyeste hændelser), bliver listen stående øverst.
+function preserveScroll(findScroller, renderFn) {
+  const before = findScroller();
+  let anchor = null;
+  if (before && before.scrollTop > 2) {
+    const top = before.getBoundingClientRect().top;
+    const item = [...before.children].find((el) => el.getBoundingClientRect().bottom > top);
+    if (item) anchor = { html: item.outerHTML, offset: item.getBoundingClientRect().top - top, scrollTop: before.scrollTop };
+  }
+  renderFn();
+  const after = findScroller();
+  if (!after || !anchor) return;
+  const match = [...after.children].find((el) => el.outerHTML === anchor.html);
+  if (match) {
+    after.scrollTop += match.getBoundingClientRect().top - after.getBoundingClientRect().top - anchor.offset;
+  } else {
+    after.scrollTop = anchor.scrollTop;
+  }
+}
+
+// Sætter kun innerHTML, når indholdet faktisk har ændret sig, og bevarer scroll.
+function setHtmlKeepScroll(el, html, findScroller) {
+  if (el._lastHtml === html) return;
+  preserveScroll(findScroller, () => { el.innerHTML = html; });
+  el._lastHtml = html;
+}
+
 function agentEventHtml(e, withRoom = true) {
   return `
     <div class="log-item ${esc(e.level)}">
@@ -241,7 +274,7 @@ function renderAgentSection(r) {
         <p class="muted">→ ${esc(last.result)}</p>
       </div>` : `<p class="label">Agenten har ikke handlet på dette værelse endnu.</p>`}
     ${r.agent_events && r.agent_events.length > 1 ? `
-      <details><summary class="label">Tidligere hændelser for værelset (${r.agent_events.length - 1})</summary>
+      <details${detailLogOpen ? " open" : ""}><summary class="label">Tidligere hændelser for værelset (${r.agent_events.length - 1})</summary>
         <div class="log">${r.agent_events.slice(1).map((e) => agentEventHtml(e, false)).join("")}</div>
       </details>` : ""}
     <div class="btn-row">
@@ -269,16 +302,21 @@ function renderAgent() {
   const count = $("agentCount");
   count.textContent = a.actions_taken;
   count.classList.toggle("zero", a.actions_taken === 0);
-  $("agentLog").innerHTML = a.events.length
+  const logBox = $("agentLog");
+  setHtmlKeepScroll(logBox, a.events.length
     ? `<div class="log">${a.events.map((e) => agentEventHtml(e)).join("")}</div>`
-    : '<p class="muted">Ingen hændelser endnu. Åbn et vindue på et værelse, eller slå tilfældige vinduer til.</p>';
+    : '<p class="muted">Ingen hændelser endnu. Åbn et vindue på et værelse, eller slå tilfældige vinduer til.</p>',
+    () => logBox.querySelector(".log"));
 }
 
 function renderDetail() {
   const r = detail;
   if (!r) return;
   const anomalies = r.anomaly_types.map((t) => ANOMALY_LABEL[t] || t).join(", ") || "Ingen";
-  $("detail").innerHTML = `
+  const oldDetails = $("detail").querySelector("details");
+  detailLogOpen = detailLogRoom === r.number && !!(oldDetails && oldDetails.open);
+  detailLogRoom = r.number;
+  preserveScroll(() => $("detail").querySelector(".log"), () => { $("detail").innerHTML = `
     <div class="panel-head">
       <h2>Værelse ${esc(r.number)}</h2>
       <span class="chip ${r.action}">${ACTION_LABEL[r.action]}</span>
@@ -313,7 +351,7 @@ function renderDetail() {
     <div class="scenarios">
       ${Object.entries(scenarios.room).map(([key, label]) =>
         `<button class="small" data-scenario="${key}">${esc(label)}</button>`).join("")}
-    </div>`;
+    </div>`; });
   if ($("stopScenario")) {
     $("stopScenario").onclick = () =>
       api(`/api/rooms/${encodeURIComponent(r.number)}/scenario/stop`, {}).then(refresh);
@@ -365,7 +403,7 @@ function renderAlerts() {
     $("alerts").innerHTML = '<p class="muted">Ingen alarmer endnu.</p>';
     return;
   }
-  $("alerts").innerHTML = state.alerts.slice(0, 50).map((a) => `
+  preserveScroll(() => $("alerts"), () => { $("alerts").innerHTML = state.alerts.slice(0, 50).map((a) => `
     <div class="alert ${a.severity} ${a.acknowledged ? "acknowledged" : ""}">
       <div class="row">
         <strong data-room="${esc(a.room)}" style="cursor:pointer">Værelse ${esc(a.room)} · ${esc(ANOMALY_LABEL[a.type] || a.type)}</strong>
@@ -374,7 +412,7 @@ function renderAlerts() {
       </div>
       <p>${esc(a.message)}</p>
       <span class="label">${esc(a.time)}</span>
-    </div>`).join("");
+    </div>`).join(""); });
 }
 
 function render() {
