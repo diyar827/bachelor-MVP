@@ -192,7 +192,11 @@
           <div class="sc-pill win-${room.window}"><span>Vindue</span><strong>${WINDOW[room.window]}</strong></div>
           <div class="sc-pill ${alarms.length ? "alarm" : ""}"><span>Aktive alarmer</span><strong>${alarms.length}</strong></div>
           ${room.locked ? '<div class="sc-pill alarm"><span>Tilstand</span><strong>Manuel kontrol</strong></div>' : ""}
-          ${room.agent_state !== "normal" ? '<div class="sc-pill paused"><span>Agent</span><strong>A/C på pause</strong></div>' : ""}
+          ${room.agent_state !== "normal" ? `<div class="sc-pill paused"><span>Agent</span><strong>${{
+            restart_mitigating: "Afhjælper svingninger",
+            restarting: "Genstarter (simuleret)",
+            restart_verifying: "Verificerer genstart",
+          }[room.agent_state] || "A/C på pause"}</strong></div>` : ""}
         </div>
         <nav class="sc-tabs" role="tablist">
           ${TABS.map(([id, label]) => `<button role="tab" id="sc-tab-${id}" aria-selected="${tab === id}" data-tab="${id}">${label}${id === "log" && alarms.length ? ` <b class="sc-badge">${alarms.length}</b>` : ""}</button>`).join("")}

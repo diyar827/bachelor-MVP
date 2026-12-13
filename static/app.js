@@ -13,7 +13,11 @@ const AGENT_STATE_LABEL = {
   normal: "Overvåger",
   paused_window_open: "A/C på pause – vindue åbent",
   waiting_to_resume: "Venter på at genoptage",
+  restart_mitigating: "Svingninger – afhjælper (hysterese)",
+  restarting: "Genstarter anlægget (simuleret)",
+  restart_verifying: "Verificerer efter genstart",
 };
+const R7_STATES = ["restart_mitigating", "restarting", "restart_verifying"];
 const ANOMALY_LABEL = {
   window_sensor_fault: "Vinduessensor fejl",
   very_cold: "Meget koldt",
@@ -21,6 +25,8 @@ const ANOMALY_LABEL = {
   sensor_out_of_range: "Urealistisk måling",
   sudden_change: "Pludseligt spring",
   no_response: "Ingen reaktion",
+  oscillation: "Temperaturen svinger",
+  oscillation_persistent: "Svingninger efter genstart",
 };
 
 let state = null;
@@ -165,9 +171,10 @@ function renderRoomTiles() {
         ${rooms.map((r) => `
           <div class="room ${r.status} ${r.occupied ? "" : "vacant"} ${r.number === selected ? "selected" : ""}"
                data-room="${esc(r.number)}" tabindex="0" role="button"
-               aria-label="Værelse ${esc(r.number)}, ${r.temperature.toFixed(1)} grader. Enter: vælg. S: åbn systemcenter." title="${esc(r.number)}: ${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.scenario ? " · " + esc(r.scenario) : ""}">
+               aria-label="Værelse ${esc(r.number)}, ${r.temperature.toFixed(1)} grader. Enter: vælg. S: åbn systemcenter." title="${esc(r.number)}: ${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.agent_state !== "normal" ? " · agent: " + AGENT_STATE_LABEL[r.agent_state] : ""}${r.scenario ? " · " + esc(r.scenario) : ""}">
             ${r.action !== "maintain" ? `<i class="act ${r.action}"></i>` : ""}
             ${r.window !== "closed" ? `<i class="win ${r.window}"></i>` : ""}
+            ${R7_STATES.includes(r.agent_state) ? `<i class="r7 ${r.agent_state}"></i>` : ""}
             <span class="num">${esc(r.number)}</span>
             <span class="temp">${r.temperature.toFixed(1)}°</span>
           </div>`).join("")}
@@ -218,7 +225,7 @@ function agentEventHtml(e, withRoom = true) {
 }
 
 function renderAgentSection(r) {
-  const waiting = r.agent_state === "waiting_to_resume";
+  const waiting = r.agent_state === "waiting_to_resume" || R7_STATES.includes(r.agent_state);
   const last = r.agent_last;
   return `
     <div class="status-grid">
@@ -252,9 +259,11 @@ function renderAgent() {
   if (document.activeElement !== $("agentDelay")) $("agentDelay").value = String(a.resume_delay_minutes);
   $("randomWindows").checked = state.random_windows;
   const latest = a.events.find((e) => e.level === "action") || a.events[0];
+  const r7Rooms = state.rooms.filter((r) => R7_STATES.includes(r.agent_state));
   banner.className = "agent-banner" + (a.enabled ? "" : " off");
   banner.innerHTML = a.enabled
     ? `<span><b>Agent aktiv</b> · overvåger ${state.rooms.length} vinduessensorer · ${a.actions_taken} handlinger</span>
+       ${r7Rooms.length ? `<span class="r7-banner">R7 svingninger: ${r7Rooms.map((r) => `værelse ${esc(r.number)} – ${AGENT_STATE_LABEL[r.agent_state]}`).join(" · ")}</span>` : ""}
        ${latest ? `<span class="latest">Seneste: ${esc(latest.time)} værelse ${esc(latest.room)} – ${esc(latest.event)}: ${esc(latest.decision)}</span>` : ""}`
     : "<span>Agenten er stoppet. Vinduer overvåges ikke, og A/C bliver ikke slukket automatisk.</span>";
   const count = $("agentCount");

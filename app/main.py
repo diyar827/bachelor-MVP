@@ -84,6 +84,7 @@ def temperature_anomaly(data: TemperatureInput) -> AnomalyResult:
     return anomaly.detect(
         data.room_temperature, data.recent_room_temperatures,
         data.hvac_active_minutes, data.hvac_mode,
+        data.hvac_running, data.oscillation_window,
     )
 
 

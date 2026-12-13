@@ -32,3 +32,16 @@ SETTINGS_LIMITS = {
     "bathroom_standby": (14.0, 24.0, 0.5),   # badeværelsets setpunkt i standby
 }
 MIN_DEADBAND = 1.0                 # Mindste afstand mellem varme- og kølesetpunkt
+
+# Svingninger ("oscillation"): temperaturen pendler op og ned, mens anlægget kører.
+# Grænserne er afprøvet mod 24 simulerede timer uden scenarier (ingen falske alarmer).
+OSC_MIN_DIRECTION_CHANGES = 3      # Mindst så mange retningsskift inden for den seneste time ...
+OSC_MIN_AMPLITUDE = 1.5            # ... og mindst så stor forskel på højeste og laveste måling (°C)
+OSC_MIN_STEP = 0.2                 # Ændringer under dette (sensorstøj) tæller ikke som en retning
+OSC_VERIFY_DIRECTION_CHANGES = 2   # Mildere krav i en kort observationsperiode (30 min = 4 målinger)
+
+# Agentens regel R7: "afhjælp først, genstart derefter" (alt er simuleret)
+RESTART_HYSTERESIS_STEP = 0.5      # Midlertidig ekstra hysterese under afhjælpningen (°C)
+RESTART_OBSERVE_MINUTES = 30       # Observationstid efter afhjælpning og efter genstart
+RESTART_OFF_MINUTES = 10           # Hvor længe anlægget er slukket under en genstart
+RESTART_COOLDOWN_HOURS = 6         # Højst én genstart pr. værelse inden for dette tidsrum
