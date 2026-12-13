@@ -1,6 +1,15 @@
-"""Tests af agenten, der automatisk slukker A/C ved åbent vindue (alt er simuleret)."""
+"""Tests af agenten: A/C slukkes ved åbent vindue (R1-R6), og svingninger håndteres med
+"afhjælp først, genstart derefter" (R7). Alt er simuleret."""
 
+import logging
+from datetime import timedelta
+
+import pytest
+
+from app import config
+from app.agent import ESCALATION_MESSAGE
 from app.hotel import Hotel
+from app.notifier import notifier
 
 ROOMS = ["101", "102", "201"]
 
@@ -172,3 +181,219 @@ def test_agent_api_start_stop_and_window(client):
     assert client.post("/api/agent/settings", json={"resume_delay_minutes": 0}).status_code == 422
     assert client.post(f"/api/rooms/{number}/window-sensor", json={"fault": True}).status_code == 200
     assert client.post("/api/rooms/9999/window", json={"open": True}).status_code == 404
+
+
+# =====================================================================================
+# R7: svingninger → afhjælp først, genstart derefter (alt er simuleret)
+# =====================================================================================
+
+ROOM = "101"
+
+
+def r7_events(h, room=ROOM):
+    """R7-hændelser for værelset, ældste først."""
+    return [e for e in reversed(h.agent.events_for(room, limit=1000)) if e["rule"] == "R7"]
+
+
+def restarts(h, room=ROOM):
+    return [e for e in r7_events(h, room) if e["decision"].startswith("R7 genstart")]
+
+
+def step_until(h, predicate, max_steps=40):
+    for _ in range(max_steps):
+        h.step()
+        if predicate():
+            return
+    pytest.fail("Tilstanden blev aldrig nået")
+
+
+def start_oscillation(h, scenario="temperature_oscillation"):
+    h.start_room_scenario(ROOM, scenario)
+    step_until(h, lambda: h.rooms[ROOM].agent_state == "restart_mitigating")
+
+
+# (1) Svingningerne stopper under afhjælpningen → løst uden genstart
+def test_resolved_by_hysteresis_without_restart():
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    original = room.settings.hysteresis
+    start_oscillation(h, "temperature_oscillation_persistent")
+    assert room.settings.hysteresis == original + config.RESTART_HYSTERESIS_STEP
+    assert "R7 afhjælpning" in r7_events(h)[0]["decision"]
+    h.stop_room_scenario(ROOM)  # Svingningerne holder op (fx fordi hysteresen hjalp)
+    step_until(h, lambda: room.agent_state == "normal")
+    assert "Løst uden genstart" in r7_events(h)[-1]["result"]
+    assert room.settings.hysteresis == original  # Hysteresen er sat tilbage
+    assert not restarts(h)
+    assert not room.locked
+
+
+# (2) Afhjælpningen hjælper ikke, men genstarten gør
+def test_resolved_after_restart():
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    original = room.settings.hysteresis
+    start_oscillation(h, "temperature_oscillation")
+    step_until(h, lambda: room.agent_state == "restarting")
+    assert room.ac_status == "paused"  # Anlægget er slukket under genstarten
+    assert room.scenario is None       # Demo: genstarten reparerer scenariet
+    step_until(h, lambda: room.agent_state == "restart_verifying")
+    assert room.ac_status == "on"
+    assert "ny anbefaling" in r7_events(h)[-1]["decision"]
+    step_until(h, lambda: room.agent_state == "normal")
+    assert "Genstart virkede" in r7_events(h)[-1]["result"]
+    assert len(restarts(h)) == 1
+    assert room.settings.hysteresis == original
+    assert not room.locked and not h.has_open_alert(ROOM)
+    # Alle R7-handlinger er verificeret
+    assert all("FEJL" not in e["result"] for e in r7_events(h))
+
+
+# (3) Genstarten hjælper ikke → manuel kontrol og kritisk alarm (mail via notifieren)
+def test_restart_does_not_help_escalates_to_manual_control(monkeypatch):
+    sent = []
+    monkeypatch.setattr(notifier, "notify_alert", lambda alert, room=None: sent.append(alert))
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    start_oscillation(h, "temperature_oscillation_persistent")
+    step_until(h, lambda: room.locked)
+    assert len(restarts(h)) == 1
+    alert = next(a for a in h.alerts if a.room == ROOM and a.type == "oscillation_persistent")
+    assert alert.severity == "critical"
+    assert ESCALATION_MESSAGE in alert.message
+    assert alert in sent
+    assert room.agent_state == "normal"
+    h.step()
+    assert room.action == "manual_review"  # Anlægget er slukket, indtil en medarbejder kvitterer
+
+
+# (4) Cooldown: højst én genstart pr. RESTART_COOLDOWN_HOURS
+def test_cooldown_prevents_second_restart():
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    start_oscillation(h, "temperature_oscillation")
+    step_until(h, lambda: room.agent_state == "normal")
+    assert len(restarts(h)) == 1
+    # Svingningerne vender tilbage inden for cooldown-perioden
+    h.start_room_scenario(ROOM, "temperature_oscillation")
+    step_until(h, lambda: room.locked)
+    assert len(restarts(h)) == 1  # Ingen genstart nummer to
+    assert "højst genstartes én gang" in r7_events(h)[-1]["decision"]
+    assert any(a.type == "oscillation_persistent" for a in h.alerts)
+
+
+def test_restart_allowed_again_after_cooldown():
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    start_oscillation(h, "temperature_oscillation")
+    step_until(h, lambda: room.agent_state == "normal")
+    h.sim_time += timedelta(hours=config.RESTART_COOLDOWN_HOURS)
+    start_oscillation(h, "temperature_oscillation")
+    step_until(h, lambda: room.agent_state == "restarting")
+    assert len(restarts(h)) == 2
+
+
+# (5) Forudsætningerne: åbent vindue, ugyldig sensor eller manuel kontrol → ingen genstart
+def force_oscillation(monkeypatch):
+    """Lad detektionen melde svingninger i værelset, uanset målingerne."""
+    monkeypatch.setattr(Hotel, "oscillation_detected", lambda self, number: number == ROOM)
+
+
+def test_open_window_blocks_r7(monkeypatch):
+    h = new_hotel()
+    force_oscillation(monkeypatch)
+    h.set_window(ROOM, True)
+    for _ in range(8):
+        h.step()
+    assert h.rooms[ROOM].agent_state == "paused_window_open"  # R1 har forrang
+    assert not restarts(h)
+    assert not any("R7 afhjælpning" in e["decision"] for e in r7_events(h))
+
+
+def test_invalid_window_sensor_blocks_r7(monkeypatch):
+    h = new_hotel()
+    force_oscillation(monkeypatch)
+    h.set_window_sensor_fault(ROOM, True)
+    for _ in range(8):
+        h.step()
+    room = h.rooms[ROOM]
+    assert room.locked and room.agent_state == "normal"
+    assert not restarts(h)
+    assert any("Ingen handling" in e["decision"] for e in r7_events(h))
+
+
+def test_manual_control_blocks_r7(monkeypatch):
+    h = new_hotel()
+    force_oscillation(monkeypatch)
+    h.rooms[ROOM].locked = True
+    h.agent.run_cycle(h)
+    h.agent.run_cycle(h)
+    events = r7_events(h)
+    assert len(events) == 1  # Logget én gang, ikke i hvert gennemløb
+    assert events[0]["decision"] == "Ingen handling: værelset er i manuel kontrol"
+    assert h.rooms[ROOM].agent_state == "normal"
+
+
+def test_other_critical_alert_blocks_r7(monkeypatch):
+    h = new_hotel()
+    force_oscillation(monkeypatch)
+    h.raise_alert(h.rooms[ROOM], "no_response", "Test: anden kritisk alarm")
+    h.agent.run_cycle(h)
+    assert "anden åben kritisk alarm" in r7_events(h)[0]["decision"]
+    assert h.rooms[ROOM].agent_state == "normal"
+
+
+def test_window_opened_during_mitigation_aborts_r7():
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    original = room.settings.hysteresis
+    start_oscillation(h, "temperature_oscillation_persistent")
+    h.set_window(ROOM, True)
+    h.step()
+    assert r7_events(h)[-1]["event"] == "R7 afbrudt"
+    assert room.settings.hysteresis == original
+    assert room.agent_state == "paused_window_open"  # R1 overtager
+    assert not restarts(h)
+
+
+def test_stopping_agent_ends_r7_safely():
+    h = new_hotel()
+    room = h.rooms[ROOM]
+    original = room.settings.hysteresis
+    start_oscillation(h, "temperature_oscillation_persistent")
+    step_until(h, lambda: room.agent_state == "restarting")
+    h.agent.stop(h)
+    assert room.agent_state == "normal" and room.ac_status == "on"
+    assert room.settings.hysteresis == original
+
+
+# Ingen falske alarmer: hele hotellet i 24 simulerede timer uden scenarier
+@pytest.mark.parametrize("season", ["vinter", "sommer"])
+def test_no_false_oscillation_alarms_in_24_hours(season):
+    logging.disable(logging.INFO)  # 404 værelser × 144 skridt giver meget log
+    try:
+        h = Hotel(season=season, random_windows=True)
+        seen = set()
+        for _ in range(24 * 6):
+            h.step()
+            seen.update(n for n, r in h.rooms.items() if "oscillation" in r.anomaly_types)
+    finally:
+        logging.disable(logging.NOTSET)
+    assert len(h.rooms) > 100
+    assert not seen
+    assert not [a for a in h.alerts if a.type.startswith("oscillation")]
+    assert not [e for e in h.agent.events_for(limit=10_000) if e["rule"] == "R7"]
+
+
+def test_oscillation_scenarios_available_in_api(client):
+    client.post("/api/simulation/reset", json={})
+    room_scenarios = client.get("/api/scenarios").json()["room"]
+    assert room_scenarios["temperature_oscillation"] == "Temperaturen svinger"
+    assert "temperature_oscillation_persistent" in room_scenarios
+    number = client.get("/api/state").json()["rooms"][0]["number"]
+    response = client.post(f"/api/rooms/{number}/scenario", json={"scenario": "temperature_oscillation"})
+    assert response.status_code == 200
+    detail = client.get(f"/api/rooms/{number}").json()
+    assert detail["scenario"] == "Temperaturen svinger"
+    assert detail["agent_state"] == "normal"
+    assert client.get("/api/state").json()["agent"]["restart"]["cooldown_hours"] == config.RESTART_COOLDOWN_HOURS

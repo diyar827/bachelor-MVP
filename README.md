@@ -41,7 +41,8 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 - **Højreklik på et værelse** – åbn **systemcenteret** (se nedenfor).
 - **Klik på et værelse** – se graf for de seneste 12 timer, vindues-, A/C- og agentstatus, agentens
   seneste handling med forklaring, og knapperne **Åbn/Luk vinduet** og **Simulér sensorfejl (vindue)**.
-  Du kan også starte scenarierne *Sensorfejl*, *Anlæg virker ikke* og *Varme sidder fast på fuld*.
+  Du kan også starte scenarierne *Sensorfejl*, *Anlæg virker ikke*, *Varme sidder fast på fuld*,
+  *Temperaturen svinger* og *Temperaturen svinger (genstart hjælper ikke)*.
 - **Agentens hændelseslog** – tidspunkt, værelse, hændelse, beslutning, resultat og regel.
 - **Alarmer** – nye anomalier dukker op her. Et værelse i "manuel kontrol" får slukket anlægget,
   indtil du trykker **Kvittér** på dets alarmer. Systemet gør aldrig selv noget risikabelt.
@@ -59,6 +60,14 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
 6. Skift **Styring** til *Beslutningstræ (ML)*, klik på et værelse og se træets beslutningssti.
 7. Lad simuleringen køre med *Tilfældige vinduer* slået til, og vælg filteret *Agenthandlinger*.
+8. Vælg **Temperaturen svinger** på et værelse. Temperaturen pendler op og ned, mens anlægget kører.
+   Efter ca. 30 min (simuleret) opdager agenten svingningerne og følger regel R7: først hæver den
+   hysteresen midlertidigt (*afhjælper*), og når det ikke hjælper, genstarter den anlægget
+   (10 min slukket) og verificerer bagefter, at svingningerne er væk ("genstart virkede"). Vælg
+   derefter **Temperaturen svinger (genstart hjælper ikke)** på et andet værelse: her ender
+   forløbet i manuel kontrol med den kritiske alarm *"Svingninger fortsætter efter genstart –
+   kontakt tekniker"*. Følg trinene i agentens hændelseslog (regel R7). **Genstarten er
+   simuleret** og er ikke forbundet til et rigtigt anlæg.
 
 ## Systemcenter for hvert værelse
 
@@ -182,6 +191,14 @@ udløse den. For hvert værelse gør den det samme:
 | R4 | Vinduessensoren mangler eller melder en ugyldig værdi | Ingen automatisk handling. Opret en advarsel og markér værelset til manuel kontrol. |
 | R5 | Vinduet åbnes igen, mens agenten venter | A/C forbliver slukket, og ventetiden starter forfra (hysterese). A/C tænder og slukker ikke ved hver lille hændelse. |
 | R6 | Aktiv alarm eller manuel kontrol på værelset | Agenten sætter ikke selv en pause i gang og overskriver aldrig alarmen. Den må godt ophæve sin egen pause, når vinduet lukkes. |
+| R7 | Temperaturen svinger (`oscillation`), mens anlægget kører | Afhjælp først, genstart derefter: hæv hysteresen midlertidigt (+0,5 °C) og observér 30 min. Stoppet → sæt hysteresen tilbage ("løst uden genstart"). Ellers genstart anlægget én gang (10 min slukket, derefter en frisk anbefaling) og verificér i 30 min. Hjælper det ikke → manuel kontrol og kritisk alarm med mail. Højst én genstart pr. værelse pr. 6 timer. Kræver gyldig vinduessensor, lukket vindue, ingen manuel kontrol og ingen andre åbne kritiske alarmer. |
+
+**R7 er den eneste undtagelse** fra princippet om, at systemet aldrig selv gør noget risikabelt: en
+afgrænset, *simuleret* genstart af ét værelses anlæg. Den er ikke forbundet til et rigtigt anlæg.
+Svingninger opdages i `app/anomaly.py`, når de seneste målinger (1 time, kun mens anlægget kører)
+skifter retning mindst `OSC_MIN_DIRECTION_CHANGES` gange, og udsvinget er mindst
+`OSC_MIN_AMPLITUDE` °C. Sensorfejl, pludselige spring og urealistiske målinger tæller ikke som
+svingninger; de går stadig til manuel kontrol. Alle grænser og tider står i `app/config.py`.
 
 **Prioritet:** Anomalier og manuel kontrol (sikkerhed) går forud for agenten, og agenten (drift) går
 forud for ML-styringen. I simuleringen ejes vinduesreglen derfor af agenten: ML-modellerne får ikke
@@ -372,7 +389,9 @@ manglende data, varmere og koldere vejr, statuskoder for alle endpoints og at in
 ændring overskrider sikkerhedsgrænsen. Desuden testes hotel-simuleringen: fiktive data,
 scenarier, alarmer, kvittering og værelseslisten. `tests/test_agent.py` tester agentens regler:
 A/C slukkes ved åbent vindue, ingen unødig handling, genoptagelse efter forsinkelse, hysterese,
-manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/stop.
+manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/stop, samt R7:
+løst med hysterese, løst efter genstart, eskalering til manuel kontrol, cooldown, de forudsætninger,
+der forhindrer en genstart, og at 24 simulerede timer uden scenarier ikke giver falske svingningsalarmer.
 `tests/test_system_center.py` tester validering af indstillingerne, visning af værelsets tilstand,
 API'et, agentens reaktion, når vinduet åbnes under køling, værelsesskemaet (ventiler, spjæld,
 badeværelse og gulvvarme) og at et roligt døgn ikke giver falske alarmer. `tests/test_context_menu.py` tjekker
