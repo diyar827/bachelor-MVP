@@ -77,6 +77,14 @@
 
   <main class="layout">
     <section>
+      <!-- Kræver tekniker: alt, systemet IKKE selv kan løse (adskilt fra almindelige hændelser) -->
+      <div class="tech-panel" id="techPanel" aria-live="polite">
+        <div class="panel-head">
+          <h2>Kræver tekniker</h2>
+          <span id="techCount" class="count zero">0</span>
+        </div>
+        <div id="techList"><p class="muted">Ingen åbne sager.</p></div>
+      </div>
       <div class="agent-banner" id="agentBanner"></div>
       <div class="summary" id="summary"></div>
       <div class="filters">
@@ -111,10 +119,60 @@
       </div>
       <div class="panel">
         <div class="panel-head">
-          <h2>Agentens hændelseslog</h2>
-          <span id="agentCount" class="count zero">0</span>
+          <h2>Hændelseslog</h2>
+          <span id="eventCount" class="count zero" title="Hændelser, der matcher filtrene">0</span>
         </div>
-        <div id="agentLog"><p class="muted">Ingen hændelser endnu.</p></div>
+        <div class="presets">
+          <button class="small" data-preset="all">Alle</button>
+          <button class="small" data-preset="problems">Kun fejl og advarsler</button>
+          <button class="small" data-preset="technician">Kun kræver tekniker</button>
+          <button class="small" data-preset="control">Kun styring</button>
+          <button class="small" data-preset="agent">Kun agent</button>
+        </div>
+        <div class="event-filters">
+          <label>Kategori
+            <select id="evKategori">
+              <option value="">Alle</option>
+              <option value="styring">Styring</option>
+              <option value="agent">Agent</option>
+              <option value="alarm">Alarm</option>
+              <option value="tekniker">Tekniker</option>
+              <option value="vindue">Vindue</option>
+              <option value="sensor">Sensor</option>
+              <option value="scenarie">Scenarie</option>
+              <option value="vejr">Vejr</option>
+              <option value="indstillinger">Indstillinger</option>
+              <option value="mail">Mail</option>
+              <option value="system">System</option>
+            </select>
+          </label>
+          <label>Alvorlighed
+            <select id="evAlvorlighed">
+              <option value="">Alle</option>
+              <option value="info">Info</option>
+              <option value="handling">Handling</option>
+              <option value="advarsel">Advarsel</option>
+              <option value="advarsel,kræver_tekniker">Fejl og advarsler</option>
+              <option value="kræver_tekniker">Kræver tekniker</option>
+            </select>
+          </label>
+          <label>Etage
+            <select id="evEtage"><option value="">Alle</option></select>
+          </label>
+          <label>Værelse
+            <input id="evVaerelse" type="text" inputmode="numeric" size="5" placeholder="fx 214">
+          </label>
+          <label class="grow">Søg
+            <input id="evSoeg" type="search" placeholder="Fritekst, fx sensor eller R4">
+          </label>
+          <label><input id="evAabne" type="checkbox"> Kun åbne sager</label>
+        </div>
+        <div class="event-counts" id="eventCounts"></div>
+        <div class="event-actions">
+          <span class="label" id="eventShown"></span>
+          <a id="btnCsv" class="button small" href="/api/events.csv" download>Download CSV</a>
+        </div>
+        <div id="eventLog"><p class="muted">Ingen hændelser endnu.</p></div>
       </div>
       <div class="panel">
         <div class="panel-head">
