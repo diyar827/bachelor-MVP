@@ -3,15 +3,48 @@
 Systemet registrerer anomalien, foreslår en SIKKER handling og opretter en advarsel.
 Det udfører aldrig selv risikable handlinger: ved mistanke om sensorfejl eller
 defekt anlæg er handlingen altid 'manual_review', og setpointet ændres ikke.
+
+Svingninger ('oscillation') er en advarsel, ikke en sensorfejl: temperaturen pendler op og
+ned, mens anlægget kører. Den forslåede handling er 'maintain' (rør ikke ved setpointet);
+agentens regel R7 (app/agent.py) står for den videre, afgrænsede afhjælpning.
 """
 
 from typing import List, Optional
 
 from app import config
-from app.logging_config import get_logger
+from app.infrastructure.log import get_logger
 from app.schemas import AnomalyResult
 
 logger = get_logger()
+
+
+def direction_changes(readings: List[float], min_step: float = config.OSC_MIN_STEP) -> int:
+    """Tæl hvor mange gange målingerne skifter retning (op → ned eller ned → op).
+
+    Ændringer mindre end min_step regnes som sensorstøj og springes over.
+    """
+    changes, last_sign = 0, 0
+    for a, b in zip(readings, readings[1:]):
+        diff = b - a
+        if abs(diff) < min_step:
+            continue
+        sign = 1 if diff > 0 else -1
+        if last_sign and sign != last_sign:
+            changes += 1
+        last_sign = sign
+    return changes
+
+
+def is_oscillating(
+    readings: List[float],
+    min_changes: int = config.OSC_MIN_DIRECTION_CHANGES,
+    min_amplitude: float = config.OSC_MIN_AMPLITUDE,
+) -> bool:
+    """Svinger målingerne? Kræver både nok retningsskift og et stort nok udsving."""
+    if len(readings) < min_changes + 2:
+        return False
+    amplitude = max(readings) - min(readings)
+    return amplitude >= min_amplitude and direction_changes(readings) >= min_changes
 
 
 def detect(
@@ -19,11 +52,16 @@ def detect(
     recent: Optional[List[float]] = None,
     hvac_active_minutes: int = 0,
     hvac_mode: Optional[str] = None,
+    hvac_running: bool = False,
+    oscillation_window: Optional[List[float]] = None,
 ) -> AnomalyResult:
     """Find anomalier i en måling.
 
     recent: seneste målinger (ældste først), som dækker perioden anlægget har kørt.
     hvac_mode: 'heat' eller 'cool', hvis anlægget aktuelt varmer/køler.
+    hvac_running: anlægget har kørt (ikke slukket/sat på pause) i hele svingningsvinduet.
+    oscillation_window: målinger (ældste først) fra den seneste time, mens anlægget kørte.
+        Udelades den, bruges `recent`.
     """
     recent = list(recent or [])
     readings = recent + [room]
@@ -63,7 +101,19 @@ def detect(
 
     sensor_problem = bool(types)
 
-    # 4) Meget koldt / meget varmt (kun hvis målingen ser troværdig ud)
+    # 4) Svingninger – kun når anlægget kører, og målingerne i øvrigt ser troværdige ud.
+    #    Sensorfejl, spring og urealistiske målinger går forud og giver manual_review.
+    if not sensor_problem and hvac_running:
+        window = list(recent if oscillation_window is None else oscillation_window) + [room]
+        if is_oscillating(window):
+            types.append("oscillation")
+            alerts.append(
+                f"Temperaturen svinger: {direction_changes(window)} retningsskift og "
+                f"{max(window) - min(window):.1f} °C udsving inden for den seneste time, "
+                "mens anlægget kører."
+            )
+
+    # 5) Meget koldt / meget varmt (kun hvis målingen ser troværdig ud)
     if not sensor_problem:
         if room < config.VERY_COLD:
             types.append("very_cold")
@@ -76,7 +126,12 @@ def detect(
         severity, action = "critical", "manual_review"
     elif types:
         severity = "warning"
-        action = "heat" if "very_cold" in types else "cool"
+        if "very_cold" in types:
+            action = "heat"
+        elif "very_hot" in types:
+            action = "cool"
+        else:
+            action = "maintain"  # Kun svingninger: rør ikke ved setpointet (R7 tager over)
     else:
         severity, action = "none", "maintain"
 

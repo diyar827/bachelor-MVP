@@ -13,7 +13,11 @@ const AGENT_STATE_LABEL = {
   normal: "Overvåger",
   paused_window_open: "A/C på pause – vindue åbent",
   waiting_to_resume: "Venter på at genoptage",
+  restart_mitigating: "Svingninger – afhjælper (hysterese)",
+  restarting: "Genstarter anlægget (simuleret)",
+  restart_verifying: "Verificerer efter genstart",
 };
+const R7_STATES = ["restart_mitigating", "restarting", "restart_verifying"];
 const ANOMALY_LABEL = {
   window_sensor_fault: "Vinduessensor fejl",
   very_cold: "Meget koldt",
@@ -21,12 +25,18 @@ const ANOMALY_LABEL = {
   sensor_out_of_range: "Urealistisk måling",
   sudden_change: "Pludseligt spring",
   no_response: "Ingen reaktion",
+  oscillation: "Temperaturen svinger",
+  oscillation_persistent: "Svingninger efter genstart",
+  technician_required: "Kræver tekniker",
 };
+const OCCUPANCY_LABEL = { occupied: "Optaget", preparing: "Klargøring", standby: "Standby" };
 
 let state = null;
 let scenarios = { room: {}, weather: {} };
 let selected = null;
 let detail = null;
+let detailLogOpen = false; // "Tidligere hændelser" forbliver åben mellem opdateringer
+let detailLogRoom = null;
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -105,6 +115,8 @@ function renderSummary() {
     ["Pause (agent)", count((r) => r.ac === "paused")],
     ["Energi (simuleret)", `${state.energy_kwh.toFixed(0)} kWh`],
     ["Manuel kontrol", count((r) => r.locked)],
+    ["Kræver tekniker", openCases().length],
+    ["Optaget / klargøring", `${count((r) => r.occupied)} / ${count((r) => r.occupancy_state === "preparing")}`],
     ["Åbne alarmer", openAlerts],
   ].map(([label, value]) => `<div class="stat"><span class="label">${label}</span><strong>${value}</strong></div>`).join("");
 }
@@ -163,11 +175,12 @@ function renderRoomTiles() {
       <h3>Etage ${esc(floor)} <span>· ${rooms.length} værelser${alarms ? ` · ${alarms} med alarm` : ""}</span></h3>
       <div class="grid">
         ${rooms.map((r) => `
-          <div class="room ${r.status} ${r.occupied ? "" : "vacant"} ${r.number === selected ? "selected" : ""}"
+          <div class="room ${r.status} ${r.occupied ? "" : "vacant"} ${r.occupancy_state === "preparing" ? "prep" : ""} ${r.number === selected ? "selected" : ""}"
                data-room="${esc(r.number)}" tabindex="0" role="button"
-               aria-label="Værelse ${esc(r.number)}, ${r.temperature.toFixed(1)} grader. Enter: vælg. S: åbn systemcenter." title="${esc(r.number)}: ${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.scenario ? " · " + esc(r.scenario) : ""}">
+               aria-label="Værelse ${esc(r.number)}, ${r.temperature.toFixed(1)} grader. Enter: vælg. S: åbn systemcenter." title="${esc(r.number)}: ${r.occupancy_state ? OCCUPANCY_LABEL[r.occupancy_state] + " (mål " + fmt(r.target) + ") · " : ""}${ACTION_LABEL[r.action]} · vindue ${WINDOW_LABEL[r.window]} · A/C ${AC_LABEL[r.ac]}${r.agent_state !== "normal" ? " · agent: " + AGENT_STATE_LABEL[r.agent_state] : ""}${r.scenario ? " · " + esc(r.scenario) : ""}">
             ${r.action !== "maintain" ? `<i class="act ${r.action}"></i>` : ""}
             ${r.window !== "closed" ? `<i class="win ${r.window}"></i>` : ""}
+            ${R7_STATES.includes(r.agent_state) ? `<i class="r7 ${r.agent_state}"></i>` : ""}
             <span class="num">${esc(r.number)}</span>
             <span class="temp">${r.temperature.toFixed(1)}°</span>
           </div>`).join("")}
@@ -204,6 +217,37 @@ function renderModels(r) {
     </div>`;
 }
 
+// Dashboardet tegnes forfra hvert sekund. Uden hjælp herunder springer en
+// scrollbar liste tilbage til toppen ved hver opdatering. preserveScroll
+// husker det første synlige element og dets placering, kører render-funktionen
+// og scroller derefter, så det samme element står samme sted igen. Står
+// brugeren helt øverst (nyeste hændelser), bliver listen stående øverst.
+function preserveScroll(findScroller, renderFn) {
+  const before = findScroller();
+  let anchor = null;
+  if (before && before.scrollTop > 2) {
+    const top = before.getBoundingClientRect().top;
+    const item = [...before.children].find((el) => el.getBoundingClientRect().bottom > top);
+    if (item) anchor = { html: item.outerHTML, offset: item.getBoundingClientRect().top - top, scrollTop: before.scrollTop };
+  }
+  renderFn();
+  const after = findScroller();
+  if (!after || !anchor) return;
+  const match = [...after.children].find((el) => el.outerHTML === anchor.html);
+  if (match) {
+    after.scrollTop += match.getBoundingClientRect().top - after.getBoundingClientRect().top - anchor.offset;
+  } else {
+    after.scrollTop = anchor.scrollTop;
+  }
+}
+
+// Sætter kun innerHTML, når indholdet faktisk har ændret sig, og bevarer scroll.
+function setHtmlKeepScroll(el, html, findScroller) {
+  if (el._lastHtml === html) return;
+  preserveScroll(findScroller, () => { el.innerHTML = html; });
+  el._lastHtml = html;
+}
+
 function agentEventHtml(e, withRoom = true) {
   return `
     <div class="log-item ${esc(e.level)}">
@@ -218,7 +262,7 @@ function agentEventHtml(e, withRoom = true) {
 }
 
 function renderAgentSection(r) {
-  const waiting = r.agent_state === "waiting_to_resume";
+  const waiting = r.agent_state === "waiting_to_resume" || R7_STATES.includes(r.agent_state);
   const last = r.agent_last;
   return `
     <div class="status-grid">
@@ -234,7 +278,7 @@ function renderAgentSection(r) {
         <p class="muted">→ ${esc(last.result)}</p>
       </div>` : `<p class="label">Agenten har ikke handlet på dette værelse endnu.</p>`}
     ${r.agent_events && r.agent_events.length > 1 ? `
-      <details><summary class="label">Tidligere hændelser for værelset (${r.agent_events.length - 1})</summary>
+      <details${detailLogOpen ? " open" : ""}><summary class="label">Tidligere hændelser for værelset (${r.agent_events.length - 1})</summary>
         <div class="log">${r.agent_events.slice(1).map((e) => agentEventHtml(e, false)).join("")}</div>
       </details>` : ""}
     <div class="btn-row">
@@ -251,25 +295,35 @@ function renderAgent() {
   btn.className = a.enabled ? "agent-on" : "agent-off";
   if (document.activeElement !== $("agentDelay")) $("agentDelay").value = String(a.resume_delay_minutes);
   $("randomWindows").checked = state.random_windows;
+  const guests = $("randomGuests");
+  guests.disabled = !("random_guests" in state);  // Ældre server uden tilfældige gæster
+  guests.checked = !!state.random_guests;
   const latest = a.events.find((e) => e.level === "action") || a.events[0];
+  const r7Rooms = state.rooms.filter((r) => R7_STATES.includes(r.agent_state));
   banner.className = "agent-banner" + (a.enabled ? "" : " off");
   banner.innerHTML = a.enabled
     ? `<span><b>Agent aktiv</b> · overvåger ${state.rooms.length} vinduessensorer · ${a.actions_taken} handlinger</span>
+       ${r7Rooms.length ? `<span class="r7-banner">R7 svingninger: ${r7Rooms.map((r) => `værelse ${esc(r.number)} – ${AGENT_STATE_LABEL[r.agent_state]}`).join(" · ")}</span>` : ""}
        ${latest ? `<span class="latest">Seneste: ${esc(latest.time)} værelse ${esc(latest.room)} – ${esc(latest.event)}: ${esc(latest.decision)}</span>` : ""}`
     : "<span>Agenten er stoppet. Vinduer overvåges ikke, og A/C bliver ikke slukket automatisk.</span>";
   const count = $("agentCount");
   count.textContent = a.actions_taken;
   count.classList.toggle("zero", a.actions_taken === 0);
-  $("agentLog").innerHTML = a.events.length
+  const logBox = $("agentLog");
+  setHtmlKeepScroll(logBox, a.events.length
     ? `<div class="log">${a.events.map((e) => agentEventHtml(e)).join("")}</div>`
-    : '<p class="muted">Ingen hændelser endnu. Åbn et vindue på et værelse, eller slå tilfældige vinduer til.</p>';
+    : '<p class="muted">Ingen hændelser endnu. Åbn et vindue på et værelse, eller slå tilfældige vinduer til.</p>',
+    () => logBox.querySelector(".log"));
 }
 
 function renderDetail() {
   const r = detail;
   if (!r) return;
   const anomalies = r.anomaly_types.map((t) => ANOMALY_LABEL[t] || t).join(", ") || "Ingen";
-  $("detail").innerHTML = `
+  const oldDetails = $("detail").querySelector("details");
+  detailLogOpen = detailLogRoom === r.number && !!(oldDetails && oldDetails.open);
+  detailLogRoom = r.number;
+  preserveScroll(() => $("detail").querySelector(".log"), () => { $("detail").innerHTML = `
     <div class="panel-head">
       <h2>Værelse ${esc(r.number)}</h2>
       <span class="chip ${r.action}">${ACTION_LABEL[r.action]}</span>
@@ -289,7 +343,7 @@ function renderDetail() {
       <div><span class="label">Anbefalet</span><strong>${fmt(r.recommended)}</strong></div>
       <div><span class="label">Regulering dette skridt</span><strong>${r.adjustment > 0 ? "+" : ""}${r.adjustment.toFixed(1)} °C</strong></div>
       <div><span class="label">Model-sikkerhed</span><strong>${Math.round(r.confidence * 100)} %</strong></div>
-      <div><span class="label">Komforttemperatur</span><strong>${fmt(r.target)}</strong></div>
+      <div><span class="label">Mål (standard + gæst)</span><strong>${fmt(r.target)}</strong></div>
       <div><span class="label">Anomalier</span><strong>${esc(anomalies)}</strong></div>
     </div>
     <div class="explanation">${esc(r.explanation || "Ingen beslutning endnu. Start simuleringen.")}</div>
@@ -299,12 +353,13 @@ function renderDetail() {
         <span>Scenarie i gang: <b>${esc(r.scenario)}</b></span>
         <button class="small stop" id="stopScenario">Stop scenariet</button>
       </div>` : ""}
-    <label><input type="checkbox" id="occupied" ${r.occupied ? "checked" : ""}> Værelset er optaget</label>
+    ${r.occupancy_state ? renderGuestSection(r)
+      : `<label><input type="checkbox" id="occupied" ${r.occupied ? "checked" : ""}> Værelset er optaget</label>`}
     <p class="label" style="margin-top:12px">Start et scenarie på dette værelse</p>
     <div class="scenarios">
       ${Object.entries(scenarios.room).map(([key, label]) =>
         `<button class="small" data-scenario="${key}">${esc(label)}</button>`).join("")}
-    </div>`;
+    </div>`; });
   if ($("stopScenario")) {
     $("stopScenario").onclick = () =>
       api(`/api/rooms/${encodeURIComponent(r.number)}/scenario/stop`, {}).then(refresh);
@@ -312,8 +367,67 @@ function renderDetail() {
   const roomPath = `/api/rooms/${encodeURIComponent(r.number)}`;
   $("btnWindow").onclick = () => api(`${roomPath}/window`, { open: r.window !== "open" }).then(refresh);
   $("btnSensor").onclick = () => api(`${roomPath}/window-sensor`, { fault: r.window !== "fault" }).then(refresh);
-  $("occupied").onchange = (e) =>
-    api(`/api/rooms/${encodeURIComponent(r.number)}/occupancy`, { occupied: e.target.checked }).then(refresh);
+  if ($("occupied")) {
+    $("occupied").onchange = (e) =>
+      api(`/api/rooms/${encodeURIComponent(r.number)}/occupancy`, { occupied: e.target.checked }).then(refresh);
+  }
+}
+
+// --- Gæst: tilstand, termostat og check-in/-out ---------------------------------------
+
+function renderGuestSection(r) {
+  const occ = r.occupancy_state;
+  const occupied = occ === "occupied";
+  const sp = Number(r.guest_setpoint ?? r.target);
+  const info = {
+    occupied: r.guest_offset
+      ? `Gæsten har valgt ${fmt(sp)} (${r.guest_offset > 0 ? "+" : ""}${Number(r.guest_offset).toFixed(1)} °C fra ${fmt(r.standard_temperature)}).`
+      : `Standardtemperatur ${fmt(r.standard_temperature)}. Gæsten kan vælge ${fmt(r.guest_min)}–${fmt(r.guest_max)}.`,
+    preparing: `Gæsten er tjekket ud. Målet flyttes højst 0,5 °C i timen mod ${fmt(r.standard_temperature)} (nu ${fmt(r.target)}).`,
+    standby: `Tomt værelse. Sigter efter standardtemperaturen ${fmt(r.standard_temperature)}.`,
+  }[occ] || "";
+  return `
+    <div class="guest">
+      <div class="row">
+        <span class="state ${esc(occ)}">${OCCUPANCY_LABEL[occ] || esc(occ)}</span>
+        <button class="small" data-guest="${occupied ? "check-out" : "check-in"}">${occupied ? "Check-out" : "Check-in"}</button>
+      </div>
+      <p class="label">Gæstens termostat (værelsespanel)</p>
+      <div class="thermostat">
+        <button data-thermostat="-0.5" ${occupied && sp > r.guest_min ? "" : "disabled"} aria-label="Sænk 0,5 grader">−</button>
+        <strong>${occupied ? fmt(sp) : "–"}</strong>
+        <button data-thermostat="0.5" ${occupied && sp < r.guest_max ? "" : "disabled"} aria-label="Hæv 0,5 grader">+</button>
+        <span class="muted">Mål nu: <b>${fmt(r.target)}</b></span>
+      </div>
+      <p class="label">${esc(info)} Automatikken holder sig altid inden for ${(r.automation_limits || [17, 23]).map((v) => Number(v).toFixed(0)).join("–")} °C.</p>
+    </div>`;
+}
+
+// --- Sager "Kræver tekniker" (R8) øverst ------------------------------------------------
+// Bygges ud fra alarmerne i /api/state, så dashboardet ikke laver ekstra kald.
+
+function openCases() {
+  return (state.alerts || []).filter((a) => a.type === "technician_required" && !a.acknowledged);
+}
+
+function renderTechCases() {
+  const box = $("techCases");
+  const cases = openCases();
+  box.classList.toggle("hidden", cases.length === 0);
+  const html = cases.length ? `
+    <h2>Kræver tekniker · ${cases.length === 1 ? "1 åben sag" : `${cases.length} åbne sager`}</h2>
+    ${cases.map((c) => `
+      <div class="tech-case">
+        <p class="head"><span data-room="${esc(c.room)}" style="cursor:pointer">Værelse ${esc(c.room)}</span> · ${esc(c.time)}</p>
+        <p><b>Årsag:</b> ${esc(c.cause || c.message)}</p>
+        ${c.attempted ? `<p><b>Automatikken har forsøgt:</b> ${esc(c.attempted)}</p>` : ""}
+        ${c.suggestion ? `<p><b>Forslag:</b> ${esc(c.suggestion)}</p>` : ""}
+        <div class="actions">
+          <button class="small" data-room="${esc(c.room)}">Vis værelse</button>
+          <button class="small primary" data-resolve="${esc(c.room)}">Afslut sag</button>
+        </div>
+      </div>`).join("")}` : "";
+  if (box._lastHtml !== html) { box.innerHTML = html; box._lastHtml = html; }
 }
 
 function renderMail() {
@@ -356,7 +470,7 @@ function renderAlerts() {
     $("alerts").innerHTML = '<p class="muted">Ingen alarmer endnu.</p>';
     return;
   }
-  $("alerts").innerHTML = state.alerts.slice(0, 50).map((a) => `
+  preserveScroll(() => $("alerts"), () => { $("alerts").innerHTML = state.alerts.slice(0, 50).map((a) => `
     <div class="alert ${a.severity} ${a.acknowledged ? "acknowledged" : ""}">
       <div class="row">
         <strong data-room="${esc(a.room)}" style="cursor:pointer">Værelse ${esc(a.room)} · ${esc(ANOMALY_LABEL[a.type] || a.type)}</strong>
@@ -365,17 +479,27 @@ function renderAlerts() {
       </div>
       <p>${esc(a.message)}</p>
       <span class="label">${esc(a.time)}</span>
-    </div>`).join("");
+    </div>`).join(""); });
 }
 
+// Hver del tegnes for sig: fejler én del (fx hvis server og app.js er lidt ude af takt),
+// opdateres resten af dashboardet stadig live.
 function render() {
-  renderHeader();
-  renderAgent();
-  if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
-  renderSummary();
-  renderRooms();
-  renderDetail();
-  renderAlerts();
+  const parts = [
+    renderHeader,
+    renderTechCases,
+    renderAgent,
+    () => {
+      if ($("floorFilter").options.length !== new Set(state.rooms.map((r) => r.floor)).size + 1) renderFloorFilter();
+    },
+    renderSummary,
+    renderRooms,
+    renderDetail,
+    renderAlerts,
+  ];
+  for (const part of parts) {
+    try { part(); } catch (err) { console.error(err); }
+  }
 }
 
 async function refresh() {
@@ -408,6 +532,22 @@ document.querySelectorAll("[data-weather]").forEach((b) => {
 
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-open-system-center], #scModal, #scMenu")) return;  // systemcenteret
+  const resolve = e.target.closest("[data-resolve]");
+  if (resolve) {
+    api(`/api/rooms/${encodeURIComponent(resolve.dataset.resolve)}/technician/resolve`, {}).then(refresh, console.error);
+    return;
+  }
+  const guest = e.target.closest("[data-guest]");
+  if (guest && selected) {
+    api(`/api/rooms/${encodeURIComponent(selected)}/${guest.dataset.guest}`, {}).then(refresh, console.error);
+    return;
+  }
+  const thermo = e.target.closest("[data-thermostat]");
+  if (thermo && selected && detail) {
+    const setpoint = Number(detail.guest_setpoint) + Number(thermo.dataset.thermostat);
+    api(`/api/rooms/${encodeURIComponent(selected)}/thermostat`, { setpoint }).then(refresh, console.error);
+    return;
+  }
   const room = e.target.closest("[data-room]");
   if (room) { selected = room.dataset.room; refresh(); return; }
   const ack = e.target.closest("[data-ack]");
@@ -449,6 +589,8 @@ $("agentDelay").onchange = () =>
   api("/api/agent/settings", { resume_delay_minutes: Number($("agentDelay").value) }).then(refresh);
 $("randomWindows").onchange = () =>
   api("/api/agent/settings", { random_windows: $("randomWindows").checked }).then(refresh);
+$("randomGuests").onchange = () =>
+  api("/api/agent/settings", { random_guests: $("randomGuests").checked }).then(refresh);
 
 $("decisionModel").onchange = () =>
   api("/api/simulation/model", { decision_model: $("decisionModel").value }).then(refresh);

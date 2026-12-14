@@ -192,7 +192,11 @@
           <div class="sc-pill win-${room.window}"><span>Vindue</span><strong>${WINDOW[room.window]}</strong></div>
           <div class="sc-pill ${alarms.length ? "alarm" : ""}"><span>Aktive alarmer</span><strong>${alarms.length}</strong></div>
           ${room.locked ? '<div class="sc-pill alarm"><span>Tilstand</span><strong>Manuel kontrol</strong></div>' : ""}
-          ${room.agent_state !== "normal" ? '<div class="sc-pill paused"><span>Agent</span><strong>A/C på pause</strong></div>' : ""}
+          ${room.agent_state !== "normal" ? `<div class="sc-pill paused"><span>Agent</span><strong>${{
+            restart_mitigating: "Afhjælper svingninger",
+            restarting: "Genstarter (simuleret)",
+            restart_verifying: "Verificerer genstart",
+          }[room.agent_state] || "A/C på pause"}</strong></div>` : ""}
         </div>
         <nav class="sc-tabs" role="tablist">
           ${TABS.map(([id, label]) => `<button role="tab" id="sc-tab-${id}" aria-selected="${tab === id}" data-tab="${id}">${label}${id === "log" && alarms.length ? ` <b class="sc-badge">${alarms.length}</b>` : ""}</button>`).join("")}
@@ -454,7 +458,7 @@
       ${numberField("hysteresis", "Hysterese", "hysteresis", "Hvor langt temperaturen skal væk fra setpunktet, før anlægget skifter mellem varme, køling og at holde temperaturen. Større værdi = færre skift.")}
       <div class="sc-group">
         <h3>Setpunktsstiller (gæstens justering)</h3>
-        <p class="sc-help">Gæsten kan skrue lidt op eller ned på værelsets panel. Justeringen lægges oven i det beregnede setpunkt, men aldrig forbi varme- og kølesetpunktet.</p>
+        <p class="sc-help">Gæstens valg fra termostaten i værelsespanelet (standard ±3 °C fra 20 °C, dvs. 17–23 °C). Det lægges til ønsket setpunkt og holdes inden for komfortområdet. Nulstilles ved check-out.</p>
         <div class="sc-two">
           ${numberField("setpoint_offset", "Setpunktsstiller", { min: -draft.setpoint_offset_range, max: draft.setpoint_offset_range, step: limits.setpoint_offset.step }, "Aktuel justering.", false, "K")}
           ${numberField("setpoint_offset_range", "Tilladt område (±)", "setpoint_offset_range", "Hvor meget gæsten må justere.", false, "K")}
@@ -479,17 +483,17 @@
   function comfortTab() {
     return `
       <h3>Komfortområde</h3>
-      <p class="sc-help">Temperaturer i dette interval regnes som komfortable. Det beregnede setpunkt fra ML-modellen holdes altid her.</p>
+      <p class="sc-help">Automatikkens grænse (standard 17–23 °C). Det beregnede setpunkt (ML + gæstens valg) holdes altid her. Kun teknikeren må gå uden for 17–23 °C, ved at udvide området og sætte ønsket setpunkt.</p>
       <div class="sc-two">
         ${numberField("comfort_min", "Komfort min", "setpoint", "Nederste komfortgrænse.")}
         ${numberField("comfort_max", "Komfort max", "setpoint", "Øverste komfortgrænse.")}
       </div>
       <h3>Standby (ledigt værelse)</h3>
       ${toggle("standby_enabled", "Standby når værelset er ledigt", "Aktiv", "Fra")}
-      <p class="sc-help">I standby hviler anlægget og sparer strøm. Der varmes eller køles kun, hvis temperaturen kommer uden for standbygrænserne.</p>
+      <p class="sc-help">Et tomt, udtjekket værelse sigter efter ønsket setpunkt (standard 20 °C). Standbygrænserne er ydre nødgrænser: uden for dem varmes eller køles der altid.</p>
       <div class="sc-two">
-        ${numberField("standby_heating_setpoint", "Standby varme (laveste)", "standby_heating", "Varm op, hvis det bliver koldere end dette.", !draft.standby_enabled)}
-        ${numberField("standby_cooling_setpoint", "Standby køl (højeste)", "standby_cooling", "Køl ned, hvis det bliver varmere end dette.", !draft.standby_enabled)}
+        ${numberField("standby_heating_setpoint", "Standby varme (laveste)", "standby_heating", "Nødgrænse: varm altid op under dette.", !draft.standby_enabled)}
+        ${numberField("standby_cooling_setpoint", "Standby køl (højeste)", "standby_cooling", "Nødgrænse: køl altid ned over dette.", !draft.standby_enabled)}
       </div>
       ${scale(draft, true)}
       <div class="sc-group">
