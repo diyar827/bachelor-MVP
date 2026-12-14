@@ -7,6 +7,11 @@ Rækkefølge:
    beslutningstræet, alt efter `decision_model`. Begge modellers forslag returneres altid,
    så de kan sammenlignes.
 4. Ændringen begrænses af sikkerhedsgrænsen, og reguleringen simuleres gradvist.
+
+Automatikkens grænse: den anbefalede temperatur holdes ALTID inden for
+config.AUTO_MIN_SETPOINT–config.AUTO_MAX_SETPOINT (17–23 °C), også når ønsket temperatur
+(fx 20 °C + gæstens valg) og ML-modellens korrektion lægges sammen. Kun teknikeren kan gå
+uden for grænsen via systemcenteret (se app/room_settings.py).
 """
 
 from app import anomaly, config, control
@@ -17,6 +22,11 @@ from app.schemas import ModelOutputs, RecommendationResponse, TemperatureInput
 from app.simulator import simulate
 
 logger = get_logger()
+
+
+def clamp_to_automation_limits(value: float) -> float:
+    """Hold et mål inden for automatikkens grænse (17–23 °C)."""
+    return round(max(config.AUTO_MIN_SETPOINT, min(config.AUTO_MAX_SETPOINT, value)), 1)
 
 
 def recommend(data: TemperatureInput, log: bool = True) -> RecommendationResponse:
@@ -30,7 +40,7 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
     if anomaly_result.suggested_action == "manual_review":
         response = RecommendationResponse(
             current_room_temperature=room,
-            recommended_temperature=data.target_temperature,
+            recommended_temperature=clamp_to_automation_limits(data.target_temperature),
             action="manual_review",
             adjustment=0.0,
             anomaly_detected=True,
@@ -50,7 +60,7 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
         room, data.outdoor_temperature, data.forecast_temperatures, data.hour,
         data.target_temperature,
     )
-    recommended = max(config.MIN_SETPOINT, min(config.MAX_SETPOINT, recommended))
+    recommended = clamp_to_automation_limits(recommended)
 
     rules = control.decide(
         room, recommended, data.outdoor_temperature, data.forecast_temperatures,

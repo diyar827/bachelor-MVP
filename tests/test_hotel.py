@@ -25,11 +25,9 @@ def test_normal_operation_gives_no_alerts():
         h.step()
     assert h.alerts == []
     for room in h.rooms.values():
-        if room.occupied:
-            assert abs(room.reading - room.recommended) < 2
-        else:  # Ledige værelser hviler i standby inden for standby-grænserne
-            s = room.settings
-            assert s.standby_heating_setpoint - 0.5 <= room.reading <= s.standby_cooling_setpoint + 0.5
+        # Både optagne og ledige (standby) værelser sigter efter 20 °C inden for 17–23 °C
+        assert abs(room.reading - room.recommended) < 2
+        assert 17.0 <= room.recommended <= 23.0
 
 
 def test_sensor_fault_locks_room_and_raises_alert():
