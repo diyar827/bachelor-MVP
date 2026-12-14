@@ -9,7 +9,9 @@ Stop serveren med Ctrl+C.
 
 import hashlib
 import os
-import subprocess
+import secrets
+# subprocess kører kun faste kommandoer (pip, uvicorn) uden brugerinput
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -35,12 +37,12 @@ def ensure_environment() -> None:
         print("Opretter virtuelt miljø (.venv) …")
         venv.create(VENV, with_pip=True)
 
-    wanted = hashlib.md5(REQUIREMENTS.read_bytes()).hexdigest()
+    wanted = hashlib.md5(REQUIREMENTS.read_bytes(), usedforsecurity=False).hexdigest()
     if MARKER.exists() and MARKER.read_text() == wanted:
         return
     print("Installerer pakker (kun første gang, tager et minuts tid) …")
-    subprocess.check_call([str(venv_python()), "-m", "pip", "install", "-q", "--upgrade", "pip"])
-    subprocess.check_call([str(venv_python()), "-m", "pip", "install", "-q", "-r", str(REQUIREMENTS)])
+    subprocess.check_call([str(venv_python()), "-m", "pip", "install", "-q", "--upgrade", "pip"])  # nosec B603
+    subprocess.check_call([str(venv_python()), "-m", "pip", "install", "-q", "-r", str(REQUIREMENTS)])  # nosec B603
     MARKER.write_text(wanted)
 
 
@@ -50,6 +52,23 @@ def ensure_env_file() -> None:
     if not env.exists() and example.exists():
         env.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
         print("Oprettede filen .env – udfyld den, hvis alarmer skal sendes på mail.")
+    ensure_api_key(env)
+
+
+def ensure_api_key(env: Path) -> None:
+    """Giv API'et en tilfældig nøgle i .env, hvis der ikke er én (beskytter ændrende kald).
+
+    Dashboardet får nøglen automatisk, når det åbnes på denne maskine, så der skal
+    ikke gøres noget ekstra.
+    """
+    lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
+    if any(line.startswith("API_KEY=") and line.split("=", 1)[1].strip() for line in lines):
+        return
+    lines = [line for line in lines if not line.startswith("API_KEY=")]
+    lines += ["", "# API-nøgle til de endpoints, der ændrer noget (lavet automatisk af start.py)",
+              f"API_KEY={secrets.token_urlsafe(32)}"]
+    env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("Lavede en API-nøgle i .env (API_KEY). Dashboardet bruger den automatisk.")
 
 
 def open_browser_later() -> None:
@@ -65,7 +84,7 @@ def main() -> None:
     print(f"\nDashboard:  {URL}\nAPI-docs:   {URL}/docs\nStop:       Ctrl+C\n")
     threading.Thread(target=open_browser_later, daemon=True).start()
     try:
-        subprocess.call(
+        subprocess.call(  # nosec B603
             [str(venv_python()), "-m", "uvicorn", "app.main:app", "--port", "8000", "--no-access-log"],
             cwd=ROOT,
         )

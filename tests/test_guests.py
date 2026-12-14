@@ -7,7 +7,7 @@ import pytest
 
 from app import config, service
 from app.hotel import Hotel, Room, TECHNICIAN_ALERT, hotel as shared_hotel
-from app.notifier import notifier
+from app.infrastructure.email_notifier import notifier
 from app.schemas import TemperatureInput
 
 ROOMS = ["101", "102", "201", "202"]

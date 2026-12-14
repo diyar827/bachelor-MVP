@@ -22,6 +22,10 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 **Stop** prototypen ved at klikke i terminalen og trykke **Ctrl + C**.
 (På Windows hedder kommandoen `python start.py`.)
 
+Docker er **ikke** nødvendig. `start.py` er stadig den måde, prototypen køres på.
+Første gang laver `start.py` også en tilfældig API-nøgle i `.env`; dashboardet bruger den
+automatisk, så du skal ikke gøre noget (se [Sikkerhed og DevSecOps](#sikkerhed-og-devsecops)).
+
 ## Dashboardet
 
 ![Dashboard-oversigt: værelser pr. etage, detaljer og alarmer](docs/dashboard.png)
@@ -376,19 +380,109 @@ app/
   tree_model.py      Del 3: ML-prototype (beslutningstræ: handling, fx sluk ved åbent vindue)
   simulator.py       Simuleret gradvis regulering
   service.py         Samler de tre dele til én anbefaling
-  hotel.py           Simulering af hele hotellet: fiktive værelser, vinduer, fysik, scenarier, alarmer
+  hotel.py           Applikationslag + simulering af hele hotellet: vinduer, fysik, scenarier, alarmer
   room_settings.py   Systemcenterets indstillinger: validering og hvordan de bruges i styringen
   agent.py           Agenten: vinduer (R1-R6), svingninger (R7) og "Kræver tekniker" (R8), simuleret
-  notifier.py        Sender mail ved nye alarmer (opsætning i .env)
-  logging_config.py  Logning af anbefalinger, anomalier og handlinger
-  main.py            FastAPI: API-endpoints og dashboard
+  main.py            FastAPI: API-endpoints, dashboard, API-nøgle og audit af kald
+  domain/            Domænelaget (DDD): ingen web, mail eller filer
+    value_objects.py   Temperature, Setpoint (17–23 °C), RoomNumber – uforanderlige
+    room.py            Entiteten Room (værelse)
+    alert.py           Entiteten Alert (alarm / sag) og reglen for alvorlighed
+    events.py          Domæne-events (AlertRaised, TechnicianCaseOpened, AlertAcknowledged) + event-bus
+    repository.py      Grænsefladen RoomRepository
+  infrastructure/    Infrastrukturlaget: teknik, som domænet ikke kender
+    email_notifier.py  Sender mail ved nye alarmer (opsætning i .env)
+    log.py             Driftslog af anbefalinger, anomalier og handlinger
+    audit.py           Audit-log i JSON (logs/audit.jsonl)
+    room_repository.py Værelser i hukommelsen, indlæst fra data/rooms.json
+    event_handlers.py  Forbinder domæne-events med mail og audit-log
+    security.py        API-nøgle og sikkerheds-headere
 static/              Dashboardet (HTML, CSS, JavaScript – ingen build-trin)
+  auth.js            Sender API-nøglen med på kald, der ændrer noget
   system-center.js   Systemcenteret og højrekliksmenuen (adskilt fra app.js)
   system-center.css  Systemcenterets layout (fylder hele skærmen på små skærme)
 data/rooms.json      Hotellets værelsesnumre
 start.py             Starter det hele med én kommando
-tests/               pytest-tests
+tests/               pytest-tests (inkl. test_domain.py, test_architecture.py, test_security.py)
+.github/             CI-workflow (GitHub Actions) og Dependabot
+pyproject.toml       Opsætning af pytest, ruff og Bandit
+requirements.txt     Pakker til lokal kørsel (bruges af start.py)
+requirements-lock.txt  Låste versioner til CI og Docker (tjekkes af pip-audit)
+requirements-dev.txt   Værktøjer til CI (ruff, Bandit, pip-audit)
+Dockerfile           Valgfri: pakker prototypen til en server (kører ikke som root)
 ```
+
+## Arkitektur (DDD)
+
+Prototypen følger udvalgte principper fra Domain-Driven Design. Det er en lagdelt
+prototype, ikke en fuld DDD-implementering.
+
+| Princip | Hvor i koden |
+|---|---|
+| **Bounded contexts** (adskilte ansvarsområder) | Styring (`control.py`), anomalier (`anomaly.py`), ML (`ml_model.py`, `tree_model.py`), agent (`agent.py`), værelsesindstillinger (`room_settings.py`), notifikation (`infrastructure/email_notifier.py`) |
+| **Ubiquitous language** (fælles sprog) | heat/cool/maintain/off/manual_review, "Kræver tekniker", Optaget/Klargøring/Standby og R1–R8 bruges ens i kode, API, dashboard og README |
+| **Entiteter** (har identitet) | `Room` (nummer) og `Alert` (id) i `app/domain/` |
+| **Value objects** (uforanderlige, validerer sig selv) | `Temperature`, `Setpoint`, `RoomNumber` i `app/domain/value_objects.py`; `ControlDecision` i `control.py` |
+| **Domæne-events** | `AlertRaised`, `TechnicianCaseOpened`, `AlertAcknowledged` i `app/domain/events.py`. Hotellet udgiver dem; mail og audit-log lytter (`infrastructure/event_handlers.py`) |
+| **Repository** | Grænsefladen `RoomRepository` i domænet, implementeret af `InMemoryRoomRepository` i infrastrukturen |
+| **Domæne adskilt fra infrastruktur** | `app/domain/` + domænereglerne importerer aldrig FastAPI, SMTP eller infrastruktur. `tests/test_architecture.py` fejler, hvis det sker |
+| **Applikationslag** | `service.py` (én anbefaling) og `hotel.py` (koordinerer værelser, alarmer og agent) |
+
+Lagene afhænger kun indad: `main.py` (API) → `hotel.py`/`service.py` (applikation) → domænet.
+Infrastrukturen kobles på via events og repository, så fx mail kan skiftes ud uden at ændre domænet.
+
+Kendte begrænsninger (prototype): `Room` bærer også simuleringens "rigtige" temperatur, fordi
+værelserne er simulerede, og `hotel.py` indeholder både applikationslogik og simuleret fysik.
+Der er ingen database: tilstanden ligger i hukommelsen.
+
+## Sikkerhed og DevSecOps
+
+| Praksis | Hvordan |
+|---|---|
+| **CI** | `.github/workflows/ci.yml` kører ved hvert push og hver PR: pytest, ruff (kodekvalitet), Bandit (statisk sikkerhedsanalyse) og pip-audit (kendte sårbarheder i afhængigheder) |
+| **Automatiske tests** | Over 190 pytest-tests, inkl. sikkerhed (`test_security.py`), domæne (`test_domain.py`) og arkitektur (`test_architecture.py`) |
+| **Afhængigheder** | Låste versioner i `requirements-lock.txt`; Dependabot (`.github/dependabot.yml`) laver PR'er med opdateringer og sikkerhedsrettelser |
+| **Inputvalidering** | Pydantic med min/max, NaN/uendelig afvises, value objects validerer temperatur og værelsesnummer, ugyldigt input giver 422 |
+| **Adgangskontrol** | Endpoints, der ændrer noget (POST under `/api/...`), kræver headeren `X-API-Key`. Nøglen sammenlignes i konstant tid. Læse-endpoints, `/health`, `/docs` og de to beregnings-endpoints er åbne |
+| **Hemmeligheder** | API-nøgle og SMTP-adgangskode ligger kun i `.env`, som er i `.gitignore`. `.env.example` er tom. Nøglen skrives aldrig i logs |
+| **Logning og audit** | Driftslog i konsollen + audit-log i JSON (`logs/audit.jsonl`): alarmer, tekniker-sager, kvitteringer og alle ændrende API-kald med statuskode og om nøglen var gyldig |
+| **Sikkerheds-headere** | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` på alle svar |
+| **Mindste rettigheder** | Serveren lytter kun på 127.0.0.1 (`start.py`); CI-workflowet må kun læse koden; Docker-containeren kører som en almindelig bruger |
+| **Sikker drift (safe by design)** | Systemet udfører aldrig selv risikable handlinger: ved mistanke om fejl låses værelset (`manual_review`), og der oprettes en sag. Mails begrænses pr. minut |
+
+**API-nøglen lokalt.** `python3 start.py` laver en tilfældig `API_KEY` i `.env`. Når dashboardet
+åbnes på samme maskine (http://127.0.0.1:8000), får siden nøglen automatisk, så alt virker som før.
+Åbnes det fra en anden maskine, beder dashboardet om nøglen. Nøglen gives kun til sider, der er
+åbnet via 127.0.0.1/localhost, så en fremmed hjemmeside ikke kan hente den (DNS rebinding).
+I Swagger (`/docs`) trykker du **Authorize** og indsætter nøglen fra `.env`. Med curl:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/simulation/stop -H "X-API-Key: <nøglen fra .env>"
+```
+
+Er `API_KEY` tom (fx ved `uvicorn` uden `start.py`), er kontrollen slået fra, og loggen skriver en
+advarsel. Det er kun beregnet til lokal udvikling.
+
+**Kør tjekkene lokalt** (som i CI):
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+ruff check app tests start.py
+bandit -c pyproject.toml -r app start.py
+pip-audit -r requirements-lock.txt
+```
+
+**Docker (valgfrit).** Kun hvis prototypen skal på en server. Containeren nægter at starte uden
+`API_KEY` (`REQUIRE_API_KEY=1`):
+
+```bash
+docker build -t hotel-temp .
+docker run -p 8000:8000 -e API_KEY=<lang-tilfældig-nøgle> hotel-temp
+```
+
+Ikke med i prototypen: brugerlogin med roller, HTTPS (sker normalt i en reverse proxy foran),
+database og central logopsamling.
 
 ## Flow
 
@@ -491,6 +585,9 @@ Chrome/Chromium ikke er installeret).
 | GET | `/api/email/status` | Er mail sat op, og hvor mange er sendt |
 | POST | `/api/email/test` | Send en testmail |
 | POST | `/api/tests/run` | Kør de automatiske tests |
+
+Alle `POST`-kald i tabellen kræver headeren `X-API-Key`, når der er sat en API-nøgle
+(se [Sikkerhed og DevSecOps](#sikkerhed-og-devsecops)).
 
 ## Eksempler på API-kald (enkelt værelse)
 

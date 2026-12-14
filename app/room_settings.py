@@ -30,7 +30,7 @@ varmesetpunkt 17 °C, kølesetpunkt 23 °C og standby-nødgrænser 16/24 °C.
 """
 
 from dataclasses import dataclass
-from typing import Literal, Optional, Tuple
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 

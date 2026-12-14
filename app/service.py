@@ -14,9 +14,10 @@ config.AUTO_MIN_SETPOINT–config.AUTO_MAX_SETPOINT (17–23 °C), også når ø
 uden for grænsen via systemcenteret (se app/room_settings.py).
 """
 
-from app import anomaly, config, control
+from app import anomaly, control
+from app.domain.value_objects import Setpoint
 from app.tree_model import tree_model
-from app.logging_config import get_logger
+from app.infrastructure.log import get_logger
 from app.ml_model import MODEL_NOTE, model
 from app.schemas import ModelOutputs, RecommendationResponse, TemperatureInput
 from app.simulator import simulate
@@ -26,7 +27,7 @@ logger = get_logger()
 
 def clamp_to_automation_limits(value: float) -> float:
     """Hold et mål inden for automatikkens grænse (17–23 °C)."""
-    return round(max(config.AUTO_MIN_SETPOINT, min(config.AUTO_MAX_SETPOINT, value)), 1)
+    return Setpoint.within_automation_limits(value).celsius
 
 
 def recommend(data: TemperatureInput, log: bool = True) -> RecommendationResponse:

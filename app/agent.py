@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Deque, Dict, List, Optional, Set
 
 from app import config
 from app.anomaly import is_oscillating
-from app.logging_config import get_logger
+from app.infrastructure.log import get_logger
 
 if TYPE_CHECKING:  # Kun til typehints, undgår cirkulær import
     from app.hotel import Hotel, Room
