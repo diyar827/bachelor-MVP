@@ -37,7 +37,11 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
   (rød/stribet = vinduessensoren fejler).
 - **Filter** – vælg én etage, og vis fx kun *åbne vinduer*, *aktive alarmer* eller *agenthandlinger*.
 - **Agent** – start/stop agenten, vælg hvor længe den venter, før styringen genoptages, og slå
-  *tilfældige vinduer* til/fra. Banneret øverst viser agentens seneste handling.
+  *tilfældige vinduer* og *tilfældige gæster* til/fra. Banneret viser agentens seneste handling.
+- **Kræver tekniker** – åbne sager (regel R8) står øverst med årsag, hvad automatikken har
+  forsøgt, og et forslag. **Afslut sag** kvitterer værelsets alarmer og genoptager styringen.
+- **Gæstens termostat** – i værelsespanelet til højre: tilstand (Optaget, Klargøring, Standby),
+  termostat med − og + (17–23 °C) og **Check-in/Check-out**. Gule felter er værelser i klargøring.
 - **Højreklik på et værelse** – åbn **systemcenteret** (se nedenfor).
 - **Klik på et værelse** – se graf for de seneste 12 timer, vindues-, A/C- og agentstatus, agentens
   seneste handling med forklaring, og knapperne **Åbn/Luk vinduet** og **Simulér sensorfejl (vindue)**.
@@ -50,7 +54,7 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 
 ### Forslag til demo
 
-1. Tryk **Start simulering**. Værelserne holder sig omkring deres komforttemperatur.
+1. Tryk **Start simulering**. Værelserne holder sig omkring standardtemperaturen på 20 °C.
 2. Klik på et værelse og tryk **Åbn vinduet**. I næste skridt slukker agenten selv A/C (lilla felt),
    og hændelsen står i hændelsesloggen. Tryk **Luk vinduet**: agenten venter 30 min (simuleret)
    og genoptager så styringen med en ny anbefaling.
@@ -60,7 +64,12 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
 5. Start en **Hedebølge** i sommer-tilstand og se værelserne begynde at køle.
 6. Skift **Styring** til *Beslutningstræ (ML)*, klik på et værelse og se træets beslutningssti.
 7. Lad simuleringen køre med *Tilfældige vinduer* slået til, og vælg filteret *Agenthandlinger*.
-8. Vælg **Temperaturen svinger** på et værelse. Temperaturen pendler op og ned, mens anlægget kører.
+8. Klik på et optaget værelse og skru termostaten op til 23 °C med **+**. Den anbefalede
+   temperatur følger med (højst 23 °C). Tryk **Check-out**: gæstens valg nulstilles, feltet
+   bliver gult (Klargøring), og målet falder 0,5 °C i timen mod 20 °C (ca. 6 timer fra 23 °C).
+9. Vælg **Sensorfejl** eller **Anlæg virker ikke** på et værelse. Øverst dukker en sag
+    *Kræver tekniker* op, og hændelsesloggen viser regel R8. Tryk **Afslut sag**.
+10. Vælg **Temperaturen svinger** på et værelse. Temperaturen pendler op og ned, mens anlægget kører.
    Efter ca. 30 min (simuleret) opdager agenten svingningerne og følger regel R7: først hæver den
    hysteresen midlertidigt (*afhjælper*), og når det ikke hjælper, genstarter den anlægget
    (10 min slukket) og verificerer bagefter, at svingningerne er væk ("genstart virkede"). Vælg
@@ -68,6 +77,48 @@ Derefter åbner dashboardet sig selv i browseren på http://127.0.0.1:8000.
    forløbet i manuel kontrol med den kritiske alarm *"Svingninger fortsætter efter genstart –
    kontakt tekniker"*. Følg trinene i agentens hændelseslog (regel R7). **Genstarten er
    simuleret** og er ikke forbundet til et rigtigt anlæg.
+
+## Gæster, standardtemperatur og "Kræver tekniker"
+
+**Standardtemperatur:** Alle værelser har 20 °C som standard (`desired_setpoint`). Starttemperaturen
+varierer stadig lidt (±1,5 °C), og resten af profilen (sol, isolering, etage, belægning) trækkes
+præcis som før.
+
+**Tre tilstande** (`occupancy_state`):
+
+| Tilstand | Hvornår | Mål |
+|---|---|---|
+| **Optaget** | Gæsten er tjekket ind | 20 °C + gæstens valg (±3 °C, dvs. 17–23 °C) fra termostaten i værelsespanelet |
+| **Klargøring** | Lige efter check-out | Gæstens valg nulstilles, og målet flyttes højst 0,5 °C i timen mod 20 °C |
+| **Standby** | Tomt, udtjekket værelse | 20 °C (erstatter det tidligere bånd på 18–26,5 °C) |
+
+Gæstens valg virker fuldt ud. Det lægges til standardtemperaturen, før ML-modellen får målet, så det
+ikke længere låses til ±1,5 °C af varme- og kølesetpunktet.
+
+**Automatikkens grænse 17–23 °C:** Agent, ML-model, beslutningstræ og regler sætter aldrig et mål
+uden for 17–23 °C, heller ikke når gæstens valg og ML-modellens korrektion (±1,5 °C) lægges sammen.
+Grænsen håndhæves i `service.recommend` (gælder også REST-API'et) og i `apply_settings` (komfortområdet
+er som standard 17–23 °C). **Kun teknikeren** kan gå uden for grænsen i systemcenteret ved at udvide
+komfortområdet og sætte ønsket setpunkt fx til 25 °C. Så bruges teknikerens setpunkt direkte.
+
+**Kræver tekniker (regel R8):** Agenten stopper automatikken på værelset (manuel kontrol), opretter en
+kritisk alarm *Kræver tekniker*, logger det i hændelsesloggen og sender én mail, når
+
+- værelset ligger mere end 0,5 °C uden for 17–23 °C i 60 min, mens anlægget varmer eller køler, og
+  temperaturen nærmer sig grænsen med mindre end 1 °C i timen (så et værelse, der hurtigt varmes op
+  efter et åbent vindue, ikke giver en sag), eller
+- en anden situation ender i manuel kontrol: sensorfejl, pludseligt spring, ingen reaktion fra
+  anlægget, ugyldig vinduessensor (R4) eller svingninger efter genstart (R7).
+
+Hver sag viser **årsag**, **hvad automatikken har forsøgt** og et **forslag til teknikeren**. Den
+udløsende alarm (fx *Pludseligt spring*) vises stadig, men sender ikke en ekstra mail. Der er højst
+én åben sag pr. værelse. Et døgn med alle 404 værelser, tilfældige vinduer og gæster gav 0 falske
+sager både vinter og sommer.
+
+**Tilfældige gæster** (kan slås til og fra ligesom tilfældige vinduer): check-out kl. 7–12,
+check-in kl. 14–22 (kun på værelser i standby) og justeringer af termostaten kl. 7–23. De bruger
+deres egen tilfældighedsgenerator, så de øvrige tilfældigheder er uændrede. Alle grænser og
+sandsynligheder står i `app/config.py` og øverst i `app/hotel.py`.
 
 ## Systemcenter for hvert værelse
 
@@ -124,9 +175,9 @@ Alle værdier valideres på serveren, før de gemmes. Grænserne står i `app/co
 
 | Indstilling | Område | Trin |
 |---|---|---|
-| Ønsket temperatur, varme- og køle-setpoint, komfort min/maks | 16–28 °C | 0,5 °C |
-| Standby varme | 12–20 °C | 0,5 °C |
-| Standby køling | 24–32 °C | 0,5 °C |
+| Ønsket temperatur, varme- og køle-setpoint, komfort min/maks (standard 20 / 17 / 23 / 17–23 °C) | 16–28 °C | 0,5 °C |
+| Standby varme, nødgrænse (standard 16 °C) | 12–20 °C | 0,5 °C |
+| Standby køling, nødgrænse (standard 24 °C) | 24–32 °C | 0,5 °C |
 | Hysterese (værelse og badeværelse) | 0,2–3 °C | 0,1 °C |
 | Setpunktsstiller | ± det tilladte område, højst ±5 K | 0,5 K |
 | Setpunktsstillerens område | 0–5 K | 0,5 K |
@@ -141,13 +192,15 @@ gå ud over det tilladte område. Ugyldige værdier giver en dansk fejlbesked, o
 
 ### Sådan bruger simuleringen indstillingerne
 
-- ML-anbefalingen holdes inden for komfortområdet. Hysteresen bruges som tolerance.
-- Setpunktsstilleren lægges oven i, men aldrig forbi varme- og kølesetpunktet.
+- ML-anbefalingen holdes inden for komfortområdet (standard 17–23 °C). Hysteresen bruges som tolerance.
+- Setpunktsstilleren er gæstens valg fra termostaten. Den lægges til ønsket setpunkt, før ML-modellen
+  får målet, og nulstilles ved check-out.
 - Gulvvarmen i badeværelset tænder under setpunkt − hysterese/2 og slukker over
   setpunkt + hysterese/2. Badeværelset påvirkes også af værelsets temperatur.
 - Kommer temperaturen under varme-setpoint minus hysterese, varmes der. Over køle-setpoint plus
   hysterese køles der.
-- Et **ledigt** værelse med standby slået til holdes kun mellem standby-temperaturerne.
+- Et **ledigt** værelse med standby slået til sigter efter ønsket setpunkt (20 °C). Uden for
+  standby-nødgrænserne (16/24 °C) varmes eller køles der altid.
 - Er varme eller køling slået fra, bruges den ikke.
 - Fan speed påvirker, hvor hurtigt værelset varmes eller køles. Ventilation bruger lidt strøm og
   trækker temperaturen svagt mod udetemperaturen.
@@ -192,6 +245,7 @@ udløse den. For hvert værelse gør den det samme:
 | R5 | Vinduet åbnes igen, mens agenten venter | A/C forbliver slukket, og ventetiden starter forfra (hysterese). A/C tænder og slukker ikke ved hver lille hændelse. |
 | R6 | Aktiv alarm eller manuel kontrol på værelset | Agenten sætter ikke selv en pause i gang og overskriver aldrig alarmen. Den må godt ophæve sin egen pause, når vinduet lukkes. |
 | R7 | Temperaturen svinger (`oscillation`), mens anlægget kører | Afhjælp først, genstart derefter: hæv hysteresen midlertidigt (+0,5 °C) og observér 30 min. Stoppet → sæt hysteresen tilbage ("løst uden genstart"). Ellers genstart anlægget én gang (10 min slukket, derefter en frisk anbefaling) og verificér i 30 min. Hjælper det ikke → manuel kontrol og kritisk alarm med mail. Højst én genstart pr. værelse pr. 6 timer. Kræver gyldig vinduessensor, lukket vindue, ingen manuel kontrol og ingen andre åbne kritiske alarmer. |
+| R8 | Værelset kan ikke holdes inden for 17–23 °C, eller en anden situation ender i manuel kontrol | Stop automatikken (manuel kontrol), opret alarmen *Kræver tekniker* med årsag, forsøg og forslag, log det og send én mail. Se afsnittet om gæster og "Kræver tekniker". |
 
 **R7 er den eneste undtagelse** fra princippet om, at systemet aldrig selv gør noget risikabelt: en
 afgrænset, *simuleret* genstart af ét værelses anlæg. Den er ikke forbundet til et rigtigt anlæg.
@@ -293,8 +347,8 @@ Virker det ikke, kan man bruge en anden mailkonto som afsender, fx Gmail med en 
 ## Værelser og fiktive data
 
 Værelsesnumrene står i `data/rooms.json`. Hvert værelse får en fiktiv, men fast profil ud fra
-sit nummer: etage, verdenshjørne (sol), isolering, komforttemperatur (21–23 °C), start-temperatur
-og om det er optaget. Samme nummer giver altid samme data.
+sit nummer: etage, verdenshjørne (sol), isolering, start-temperatur (20 °C ±1,5 °C) og om det er
+optaget. Alle værelser har standardtemperaturen 20 °C. Samme nummer giver altid samme data.
 
 Simuleringen (`app/hotel.py`) bruger simpel fysik: varmetab til udeluften, sol gennem vinduerne
 og anlæggets varme/køling (højst 0,4 °C pr. 10 min). Udetemperaturen følger et døgnforløb.
@@ -324,7 +378,7 @@ app/
   service.py         Samler de tre dele til én anbefaling
   hotel.py           Simulering af hele hotellet: fiktive værelser, vinduer, fysik, scenarier, alarmer
   room_settings.py   Systemcenterets indstillinger: validering og hvordan de bruges i styringen
-  agent.py           Agenten: overvåger vinduer og sætter A/C på pause (faste regler, simuleret)
+  agent.py           Agenten: vinduer (R1-R6), svingninger (R7) og "Kræver tekniker" (R8), simuleret
   notifier.py        Sender mail ved nye alarmer (opsætning i .env)
   logging_config.py  Logning af anbefalinger, anomalier og handlinger
   main.py            FastAPI: API-endpoints og dashboard
@@ -341,19 +395,24 @@ tests/               pytest-tests
 0. **Agenten** (i simuleringen) kører først og kan sætte A/C på pause, hvis vinduet er åbent.
 1. **Anomalidetektion** køres først. Ved mistanke om sensorfejl eller defekt anlæg
    returneres `manual_review`, og setpointet ændres ikke (ingen risikable automatiske handlinger).
-2. **ML-modellen** foreslår en anbefalet temperatur: komforttemperaturen ± højst 1,5 °C
-   (fx lidt køligere om natten, og lidt lavere hvis det bliver varmere udenfor).
+2. **ML-modellen** foreslår en anbefalet temperatur: målet (20 °C + gæstens valg) ± højst 1,5 °C
+   (fx lidt køligere om natten, og lidt lavere hvis det bliver varmere udenfor). Resultatet holdes
+   altid inden for 17–23 °C.
 3. **Den regelbaserede styring** vælger `heat`, `cool` eller `maintain` ud fra den anbefalede
    temperatur, tolerancen og vejrudsigten.
 4. Ændringen **begrænses til 2 °C pr. step**, og reguleringen simuleres gradvist.
 
 ## Antagelser
 
-- Komforttemperatur er 22 °C, med en tolerance på ±1 °C (±2 °C hvis værelset er tomt).
+- Standardtemperaturen er 20 °C, med en tolerance på ±1 °C (±2 °C hvis værelset er tomt i API'et).
+- Gæsten må justere ±3 °C (17–23 °C). Automatikken sætter aldrig mål uden for 17–23 °C; kun teknikeren
+  kan gå uden for grænsen via systemcenteret.
+- Efter check-out flyttes målet højst 0,5 °C i timen mod 20 °C (klargøring).
 - En ændring på mere end 2 °C pr. step betragtes som usikker.
-- Systemet foreslår setpoints mellem 16 og 26 °C.
+- API'et accepterer en ønsket temperatur mellem 16 og 26 °C, men anbefaler altid 17–23 °C.
 - Indendørs målinger under 5 °C eller over 45 °C antages at være sensorfejl.
-- Under 17 °C er "meget koldt", over 27 °C er "meget varmt".
+- Under 16 °C er "meget koldt" (under automatikkens grænse, så en gæst, der har valgt 17 °C, ikke
+  giver falske alarmer), over 27 °C er "meget varmt".
 - Et spring på mere end 3 °C mellem to målinger antages at være en sensorfejl.
 - Hvis anlægget har kørt i 30 min, og temperaturen har ændret sig mindre end 0,2 °C,
   er der mistanke om fejl.
@@ -392,6 +451,11 @@ A/C slukkes ved åbent vindue, ingen unødig handling, genoptagelse efter forsin
 manuel kontrol ved sensorfejl, at alarmer ikke overskrives, logning og start/stop, samt R7:
 løst med hysterese, løst efter genstart, eskalering til manuel kontrol, cooldown, de forudsætninger,
 der forhindrer en genstart, og at 24 simulerede timer uden scenarier ikke giver falske svingningsalarmer.
+`tests/test_guests.py` tester standardtemperaturen på 20 °C, gæstens termostat (±3 °C, kun når
+værelset er optaget), klargøring efter check-out (højst 0,5 °C i timen, ca. 6 timer fra 23 °C),
+standby mod 20 °C, at ML, regler og træ aldrig anbefaler uden for 17–23 °C (også med gæstens valg),
+regel R8 (sag, mail og hændelseslog), at et værelse, der varmes hurtigt op, ikke giver en sag, at
+sensorfejl giver én sag og én mail, afslutning af en sag og tilfældige gæster til/fra.
 `tests/test_system_center.py` tester validering af indstillingerne, visning af værelsets tilstand,
 API'et, agentens reaktion, når vinduet åbnes under køling, værelsesskemaet (ventiler, spjæld,
 badeværelse og gulvvarme) og at et roligt døgn ikke giver falske alarmer. `tests/test_context_menu.py` tjekker
@@ -412,9 +476,14 @@ Chrome/Chromium ikke er installeret).
 | POST | `/api/rooms/{nummer}/window` | Åbn/luk vinduet: `{"open": true}` |
 | POST | `/api/rooms/{nummer}/window-sensor` | Simulér fejl på vinduessensoren: `{"fault": true}` |
 | POST | `/api/agent/start` / `stop` | Start eller stop agenten |
-| POST | `/api/agent/settings` | `{"resume_delay_minutes": 30, "random_windows": true}` |
+| POST | `/api/agent/settings` | `{"resume_delay_minutes": 30, "random_windows": true, "random_guests": true}` |
 | GET | `/api/agent/events?room=104` | Agentens hændelseslog (evt. for ét værelse) |
-| POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt |
+| POST | `/api/rooms/{nummer}/occupancy` | Sæt værelset optaget/ledigt (svarer til check-in/check-out) |
+| POST | `/api/rooms/{nummer}/check-in` | Ny gæst: værelset bliver Optaget med 20 °C |
+| POST | `/api/rooms/{nummer}/check-out` | Check-out: gæstens valg nulstilles, og værelset går i Klargøring |
+| POST | `/api/rooms/{nummer}/thermostat` | Gæstens termostat: `{"setpoint": 22.5}` (17–23 °C, trin 0,5). 422 uden for området eller i et tomt værelse |
+| GET | `/api/technician/cases` | Åbne sager "Kræver tekniker" |
+| POST | `/api/rooms/{nummer}/technician/resolve` | Afslut sagen: kvittér værelsets alarmer og genoptag styringen |
 | POST | `/api/simulation/model` | Vælg regler eller beslutningstræ |
 | GET | `/api/models` | Info om modellerne og hele beslutningstræet |
 | POST | `/api/weather` | Start hedebølge eller kuldeperiode |

@@ -19,8 +19,17 @@ def new_hotel(season="vinter"):
 # --- Validering af indstillinger ---------------------------------------------------
 
 def test_default_settings_are_valid_for_all_targets():
-    for target in [21.0, 21.5, 22.0, 22.5, 23.0]:
+    for target in [17.0, 20.0, 21.5, 23.0, 16.0, 25.0]:
         RoomSettings.defaults_for(target)  # Rejser fejl, hvis ugyldig
+
+
+def test_default_settings_use_20_degrees_and_17_to_23_comfort():
+    s = RoomSettings.defaults_for()
+    assert s.desired_setpoint == 20.0
+    assert (s.comfort_min, s.comfort_max) == (17.0, 23.0)
+    assert (s.heating_setpoint, s.cooling_setpoint) == (17.0, 23.0)
+    assert s.setpoint_offset == 0.0 and s.setpoint_offset_range == 3.0
+    assert not s.technician_override
 
 
 @pytest.mark.parametrize("change, text", [
@@ -32,11 +41,11 @@ def test_default_settings_are_valid_for_all_targets():
     ({"cooling_setpoint": 21.0}, "Kølesetpunktet må ikke være lavere end komfort max"),
     ({"heating_setpoint": 22.5}, "Varmesetpunktet må ikke være højere end komfort min"),
     ({"desired_setpoint": 25.0}, "inden for komfortområdet"),
-    ({"standby_heating_setpoint": 20.0, "heating_setpoint": 20.0}, "Standby varme skal være lavere"),
+    ({"standby_heating_setpoint": 17.0}, "Standby varme skal være lavere"),
     ({"fan_speed": "turbo"}, "literal_error"),
 ])
 def test_invalid_settings_are_rejected(change, text):
-    current = RoomSettings.defaults_for(22.0)
+    current = RoomSettings.defaults_for()
     with pytest.raises(ValidationError) as exc:
         RoomSettingsUpdate(**change).merged(current)
     assert text in str(exc.value) or any(text == e["type"] for e in exc.value.errors())
@@ -70,24 +79,40 @@ def test_cooling_disabled_never_cools():
     assert apply_settings(s, 27.0, True, "cool", 22.0).action == "off"
 
 
-def test_standby_in_vacant_room():
-    s = RoomSettings.defaults_for(22.0)
-    assert apply_settings(s, 20.0, occupied=False, action="heat", recommended=22.0).mode == "standby"
-    assert apply_settings(s, 17.5, occupied=False, action="maintain", recommended=22.0).action == "heat"
-    assert apply_settings(s, 27.0, occupied=False, action="maintain", recommended=22.0).action == "cool"
+def test_standby_in_vacant_room_aims_for_20_degrees():
+    # Standby sigter efter standardtemperaturen (modellernes mål), ikke et bånd på 18-26,5 °C
+    s = RoomSettings.defaults_for()
+    d = apply_settings(s, 18.5, occupied=False, action="heat", recommended=20.0)
+    assert d.action == "heat" and d.recommended == 20.0 and "Standby" in d.note
+    d = apply_settings(s, 21.5, occupied=False, action="cool", recommended=20.0)
+    assert d.action == "cool" and d.recommended == 20.0
+    assert apply_settings(s, 20.0, occupied=False, action="maintain", recommended=20.0).mode == "standby"
+    # Uden for nødgrænserne (16/24 °C) varmes/køles der altid, også hvis modellen siger "off"
+    assert apply_settings(s, 15.5, occupied=False, action="off", recommended=20.0).action == "heat"
+    assert apply_settings(s, 24.5, occupied=False, action="off", recommended=20.0).action == "cool"
 
 
 def test_hard_limits_with_hysteresis():
-    s = RoomSettings.defaults_for(22.0)  # varme 20.5, køl 23.5, hysterese 1
-    assert apply_settings(s, 19.4, True, "maintain", 22.0).action == "heat"
-    assert apply_settings(s, 19.6, True, "maintain", 22.0).action == "maintain"
-    assert apply_settings(s, 24.6, True, "maintain", 22.0).action == "cool"
+    s = RoomSettings.defaults_for()  # varme 17, køl 23, hysterese 1
+    assert apply_settings(s, 15.9, True, "maintain", 20.0).action == "heat"
+    assert apply_settings(s, 16.1, True, "maintain", 20.0).action == "maintain"
+    assert apply_settings(s, 24.1, True, "maintain", 20.0).action == "cool"
 
 
 def test_recommended_setpoint_is_kept_in_comfort_range():
-    s = RoomSettings.defaults_for(22.0)  # komfort 21-23
-    assert apply_settings(s, 22.0, True, "maintain", 19.0).recommended == 21.0
-    assert apply_settings(s, 22.0, True, "maintain", 25.0).recommended == 23.0
+    s = RoomSettings.defaults_for()  # komfort 17-23 = automatikkens grænse
+    assert apply_settings(s, 20.0, True, "maintain", 15.0).recommended == 17.0
+    assert apply_settings(s, 20.0, True, "maintain", 25.0).recommended == 23.0
+    assert apply_settings(s, 20.0, True, "maintain", 21.5).recommended == 21.5
+
+
+def test_only_technician_may_go_outside_17_to_23():
+    # Teknikeren sætter 25 °C i systemcenteret (og udvider komfortområdet): det bruges direkte
+    s = RoomSettingsUpdate(comfort_max=25.0, cooling_setpoint=25.0, standby_cooling_setpoint=26.0,
+                           desired_setpoint=25.0).merged(RoomSettings.defaults_for())
+    assert s.technician_override
+    d = apply_settings(s, 22.0, True, "maintain", 23.0)
+    assert d.recommended == 25.0 and d.action == "heat" and "Teknikerens setpunkt" in d.note
 
 
 def test_saving_desired_setpoint_changes_room_target():
@@ -200,17 +225,22 @@ def test_setpoint_offset_must_stay_within_allowed_range():
         RoomSettingsUpdate(setpoint_offset=2.0, setpoint_offset_range=1.0).merged(current)
 
 
-def test_setpoint_offset_moves_setpoint_but_not_past_heating_and_cooling():
-    s = RoomSettings.defaults_for(22.0).model_copy(update={"setpoint_offset": 1.0})
-    assert apply_settings(s, 22.0, True, "maintain", 22.0).recommended == 23.0
-    s = s.model_copy(update={"setpoint_offset": 3.0})
-    assert apply_settings(s, 22.0, True, "maintain", 22.0).recommended == s.cooling_setpoint
+def test_guest_offset_works_fully_and_is_not_added_twice():
+    # Tidligere blev gæstens valg låst til ±1,5 °C af varme-/kølesetpunktet. Nu ligger valget
+    # i målet, som modellerne får, og apply_settings lægger det ikke oven i igen.
+    s = RoomSettings.defaults_for().model_copy(update={"setpoint_offset": 3.0})
+    assert apply_settings(s, 22.0, True, "maintain", 23.0).recommended == 23.0
+    assert apply_settings(s, 22.0, True, "maintain", 22.5).recommended == 22.5
+    h = new_hotel()
+    h.rooms["101"].occupied = True
+    assert h.set_guest_setpoint("101", 23.0) == 23.0
+    assert h.set_guest_setpoint("101", 17.0) == 17.0
 
 
 def test_action_follows_clamped_setpoint():
-    # Modellen vil køle mod 18,5 °C, men komfort min er 21 °C: så skal der ikke køles
-    s = RoomSettings.defaults_for(22.0)
-    d = apply_settings(s, 20.5, True, "cool", 18.5)
+    # Modellen vil køle mod 15,5 °C, men komfort min er 17 °C: så skal der ikke køles
+    s = RoomSettings.defaults_for()
+    d = apply_settings(s, 16.5, True, "cool", 15.5)
     assert d.action == "maintain" and d.recommended == s.comfort_min
 
 

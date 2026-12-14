@@ -15,6 +15,14 @@ For hvert tick:
    Genstarten er simuleret og ikke forbundet til et rigtigt anlæg.)
 5. Anomalier bliver til alarmer. Ved manual_review låses værelset: anlægget slukkes,
    indtil en medarbejder har kvitteret for alarmen. Systemet gør aldrig selv noget risikabelt.
+   Alle veje til manuel kontrol opretter en sag "Kræver tekniker" (agentens regel R8) med
+   årsag, hvad automatikken har forsøgt, og et forslag. Sagen sendes som én mail.
+
+Værelset er i én af tre tilstande (se Room.occupancy_state):
+- Optaget:    målet er standardtemperaturen (20 °C) + gæstens valg (±3 °C).
+- Klargøring: efter check-out flyttes målet højst 0,5 °C i timen tilbage mod 20 °C.
+- Standby:    et tomt, udtjekket værelse sigter efter 20 °C.
+Automatikken sætter aldrig et mål uden for 17–23 °C (config.AUTO_MIN/MAX_SETPOINT).
 """
 
 import hashlib
@@ -27,7 +35,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from app import anomaly, service
+from app import anomaly, config, service
 from app.agent import WindowAgent
 from app.notifier import notifier
 from app.room_settings import (
@@ -54,6 +62,13 @@ FAN_PERCENT = {"off": 0, "low": 40, "medium": 75, "high": 100}
 # Tilfældige vindueshændelser (pr. tick pr. værelse)
 P_WINDOW_OPEN = 0.0006   # Gæst åbner vinduet (kun optagne værelser, kl. 7-22)
 P_WINDOW_CLOSE = 0.12    # Et åbent vindue lukkes igen (i snit efter ca. 1½ time)
+# Tilfældige gæster (pr. tick pr. værelse)
+P_CHECK_OUT = 0.012      # Optaget værelse tjekker ud (kl. 7-12): ca. hver tredje gæst pr. dag
+P_CHECK_IN = 0.01        # Standby-værelse får en ny gæst (kl. 14-22)
+P_GUEST_ADJUST = 0.004   # Gæsten skruer på termostaten (optagne værelser, kl. 7-23)
+GUEST_CHOICES = [-3.0, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0]
+OCCUPANCY_LABELS = {"occupied": "Optaget", "preparing": "Klargøring", "standby": "Standby"}
+TECHNICIAN_ALERT = "technician_required"
 HISTORY_LENGTH = 72      # 72 ticks = 12 timer
 RECENT_READINGS = 6      # Målinger brugt til anomalidetektion (1 time)
 
@@ -102,6 +117,10 @@ class Alert:
     severity: str
     message: str
     acknowledged: bool = False
+    # Kun for sager "Kræver tekniker" (R8):
+    cause: Optional[str] = None       # Årsag
+    attempted: Optional[str] = None   # Hvad automatikken har forsøgt
+    suggestion: Optional[str] = None  # Forslag til teknikeren
 
 
 @dataclass
@@ -143,6 +162,20 @@ class Room:
     floor_heating_on: bool = False     # Gulvvarmen i badeværelset
     hvac_on_ticks: int = 0             # Antal ticks i træk, anlægget har kørt (til svingninger)
     oscillation_offset: float = 0.0    # Scenariets aktuelle udsving oven på temperaturen
+    prep_target: Optional[float] = None  # Klargøring: målet, der flyttes gradvist mod 20 °C
+    tech_ticks: int = 0                # R8: ticks i træk uden for grænsen (bruges af agenten)
+
+    @property
+    def occupancy_state(self) -> str:
+        """'occupied' (Optaget), 'preparing' (Klargøring) eller 'standby'."""
+        if self.occupied:
+            return "occupied"
+        return "preparing" if self.prep_target is not None else "standby"
+
+    @property
+    def guest_offset(self) -> float:
+        """Gæstens valg i °C (gemt som setpunktsstilleren i systemcenteret)."""
+        return self.settings.setpoint_offset if self.settings else 0.0
 
     @property
     def window_sensor(self) -> Optional[str]:
@@ -172,8 +205,11 @@ class Room:
         rng = random.Random(seed)
         digits = "".join(c for c in number if c.isdigit())
         floor = int(digits[:-2]) if len(digits) >= 3 else 1
-        target = rng.choice([21.0, 21.5, 22.0, 22.5, 23.0])
-        start = round(target + rng.uniform(-1.5, 1.5), 1)
+        # Tidligere fik hvert værelse et tilfældigt mål på 21-23 °C. Nu har alle 20 °C som
+        # standard. Trækket beholdes, så resten af profilen (sol, isolering, belægning) er uændret.
+        rng.choice([21.0, 21.5, 22.0, 22.5, 23.0])
+        target = config.DEFAULT_TARGET_TEMPERATURE
+        start = round(target + rng.uniform(-1.5, 1.5), 1)  # Starttemperaturen varierer stadig lidt
         return cls(
             number=number,
             floor=floor,
@@ -195,10 +231,11 @@ class Hotel:
     """Holder alle værelser, alarmer og simuleringens tilstand."""
 
     def __init__(self, room_numbers: Optional[List[str]] = None, season: str = "vinter",
-                 random_windows: bool = False):
+                 random_windows: bool = False, random_guests: bool = False):
         self.lock = threading.RLock()
         self.agent = WindowAgent()
         self.random_windows = random_windows  # Tilfældige vindueshændelser fra "gæster"
+        self.random_guests = random_guests    # Tilfældige check-ins, check-outs og justeringer
         self.reset(room_numbers, season)
 
     # --- Opsætning -------------------------------------------------------------
@@ -217,6 +254,7 @@ class Hotel:
         self.weather_ticks_left = 0
         self.rng = random.Random(1)
         self.window_rng = random.Random(2)
+        self.guest_rng = random.Random(3)  # Egen generator, så vinduerne er uændrede
         self.agent.reset()
         logger.info("SIMULERING nulstillet: %d værelser, årstid=%s", len(self.rooms), self.season)
 
@@ -252,8 +290,11 @@ class Hotel:
             for room in self.rooms.values():
                 if self.random_windows:
                     self._random_window_event(room)
+                if self.random_guests:
+                    self._random_guest_event(room)
                 self._update_physics(room, outdoor)
                 self._read_sensor(room)
+                self._update_target(room)
             # Agenten overvåger og handler før temperaturstyringen (højere prioritet)
             if self.agent.enabled:
                 self.agent.run_cycle(self)
@@ -348,6 +389,109 @@ class Hotel:
             room.window_open = True
             logger.info("VINDUE åbnet (tilfældig hændelse): værelse %s", room.number)
 
+    def _random_guest_event(self, room: Room) -> None:
+        """Tilfældige gæster: check-out om formiddagen, check-in om eftermiddagen og
+        justeringer på termostaten. Bruger sin egen tilfældighedsgenerator."""
+        hour = self.sim_time.hour
+        draw = self.guest_rng.random()
+        if room.occupied:
+            if 7 <= hour < 12 and draw < P_CHECK_OUT:
+                self._check_out(room, "tilfældig hændelse")
+            elif 7 <= hour < 23 and draw > 1 - P_GUEST_ADJUST:
+                allowed = min(room.settings.setpoint_offset_range, config.GUEST_OFFSET_RANGE)
+                offset = max(-allowed, min(allowed, self.guest_rng.choice(GUEST_CHOICES)))
+                self._set_guest_offset(room, offset, "tilfældig hændelse")
+        elif room.occupancy_state == "standby" and 14 <= hour < 22 and draw < P_CHECK_IN:
+            self._check_in(room, "tilfældig hændelse")
+
+    # --- Gæster og mål ------------------------------------------------------------
+
+    def _update_target(self, room: Room) -> None:
+        """Beregn værelsets mål ud fra tilstanden (Optaget / Klargøring / Standby)."""
+        base = room.settings.desired_setpoint
+        if room.occupied:
+            room.prep_target = None
+            room.target = round(base + room.guest_offset, 2)
+        elif room.prep_target is not None:
+            step = config.PREP_RATE_PER_HOUR * TICK_MINUTES / 60
+            gap = base - room.prep_target
+            if abs(gap) <= step + 1e-9:
+                room.prep_target = None
+                room.target = base
+                logger.info("KLARGØRING færdig: værelse %s er i standby (%.1f °C)", room.number, base)
+            else:
+                room.prep_target = round(room.prep_target + (step if gap > 0 else -step), 3)
+                room.target = round(room.prep_target, 2)
+        else:
+            room.target = base
+
+    def _check_in(self, room: Room, how: str = "manuelt") -> None:
+        room.occupied = True
+        room.prep_target = None
+        room.settings = room.settings.model_copy(update={"setpoint_offset": 0.0})
+        self._update_target(room)
+        logger.info("CHECK-IN (%s): værelse %s, mål %.1f °C", how, room.number, room.target)
+
+    def _check_out(self, room: Room, how: str = "manuelt") -> None:
+        """Check-out: gæstens valg nulstilles, og målet flyttes gradvist mod 20 °C."""
+        current = room.target
+        room.occupied = False
+        room.settings = room.settings.model_copy(update={"setpoint_offset": 0.0})
+        room.prep_target = current if abs(current - room.settings.desired_setpoint) > 1e-9 else None
+        self._update_target(room)
+        logger.info("CHECK-OUT (%s): værelse %s, klargøring fra %.1f °C", how, room.number, current)
+
+    def _set_guest_offset(self, room: Room, offset: float, how: str = "gæst") -> None:
+        room.settings = room.settings.model_copy(update={"setpoint_offset": offset})
+        self._update_target(room)
+        logger.info("TERMOSTAT (%s): værelse %s, gæstens valg %+.1f °C → mål %.1f °C",
+                    how, room.number, offset, room.target)
+
+    def check_in(self, number: str) -> None:
+        with self.lock:
+            room = self.rooms[number]
+            if not room.occupied:
+                self._check_in(room)
+
+    def check_out(self, number: str) -> None:
+        with self.lock:
+            room = self.rooms[number]
+            if room.occupied:
+                self._check_out(room)
+
+    def set_guest_setpoint(self, number: str, setpoint: float) -> float:
+        """Gæstens termostat: vælg 17–23 °C (standard ±3 °C) i trin på 0,5 °C.
+
+        Rejser ValueError, hvis værelset ikke er optaget, eller værdien er uden for området.
+        """
+        with self.lock:
+            room = self.rooms[number]
+            if not room.occupied:
+                raise ValueError("Termostaten kan kun bruges, når værelset er optaget.")
+            base = room.settings.desired_setpoint
+            allowed = min(room.settings.setpoint_offset_range, config.GUEST_OFFSET_RANGE)
+            offset = round(setpoint - base, 1)
+            if abs(offset * 2 - round(offset * 2)) > 1e-6:
+                raise ValueError("Termostaten indstilles i trin på 0,5 °C.")
+            if abs(offset) > allowed + 1e-9:
+                raise ValueError(
+                    f"Gæsten kan vælge {base - allowed:.1f}–{base + allowed:.1f} °C "
+                    f"(±{allowed:g} °C fra {base:.1f} °C)."
+                )
+            low, high = self.automation_limits(room)
+            if not low - 1e-9 <= setpoint <= high + 1e-9:
+                raise ValueError(f"Gæsten kan højst vælge {low:.1f}–{high:.1f} °C.")
+            self._set_guest_offset(room, offset)
+            return room.target
+
+    def automation_limits(self, room: Room):
+        """Det interval, automatikken må styre efter: 17–23 °C, eller teknikerens setpunkt."""
+        s = room.settings
+        if s.technician_override:
+            return (min(config.AUTO_MIN_SETPOINT, s.desired_setpoint),
+                    max(config.AUTO_MAX_SETPOINT, s.desired_setpoint))
+        return (max(config.AUTO_MIN_SETPOINT, s.comfort_min), min(config.AUTO_MAX_SETPOINT, s.comfort_max))
+
     def temperature_input(self, room: Room, outdoor: Optional[float] = None,
                           forecast: Optional[List[float]] = None) -> TemperatureInput:
         """Byg input til temperaturstyringen for et værelse.
@@ -374,7 +518,9 @@ class Hotel:
             forecast_temperatures=forecast,
             hour=self.sim_time.hour,
             occupied=room.occupied,
-            target_temperature=room.target,
+            # Automatikken får aldrig et mål uden for 17–23 °C (teknikerens setpunkt lægges på
+            # bagefter i apply_settings)
+            target_temperature=service.clamp_to_automation_limits(room.target),
             recent_room_temperatures=recent,
             hvac_active_minutes=room.hvac_active_ticks * TICK_MINUTES,
             hvac_mode=hvac_mode,
@@ -430,6 +576,7 @@ class Hotel:
             action, recommended = climate.action, climate.recommended
             if climate.note:
                 explanation = climate.note + " " + explanation
+            explanation = self._occupancy_note(room) + explanation
         room.climate_mode = (
             "off" if room.agent_paused or action == "manual_review"
             else climate_mode(action, room.settings, room.occupied)
@@ -456,15 +603,92 @@ class Hotel:
         room.models = result.models.model_dump() if result.models else None
         room.setpoint_history = (room.setpoint_history + [room.recommended])[-HISTORY_LENGTH:]
 
+        manual = result.action == "manual_review"
         for anomaly_type, message in zip(result.anomaly_types, result.alerts):
             if anomaly_type == "oscillation" and self.agent.enabled:
                 continue  # Agentens regel R7 håndterer svingninger og alarmerer selv ved behov
-            self._raise_alert(room, anomaly_type, message)
-        if result.action == "manual_review":
-            room.locked = True
+            # Ender det i manuel kontrol, sendes én samlet mail via sagen "Kræver tekniker"
+            self._raise_alert(room, anomaly_type, message, notify=not manual)
+        if manual:
+            active_minutes = data.hvac_active_minutes
+            self.require_technician(room, *self._manual_review_case(result.anomaly_types, result.alerts,
+                                                                    active_minutes, data.hvac_mode))
             room.hvac_active_ticks = 0
         # Hvor længe har anlægget kørt uafbrudt? (bruges til svingningsdetektion)
         room.hvac_on_ticks = room.hvac_on_ticks + 1 if room.ac_status == "on" else 0
+
+    @staticmethod
+    def _occupancy_note(room: Room) -> str:
+        if room.occupancy_state == "occupied":
+            if room.guest_offset:
+                return (f"Optaget: gæsten har valgt {room.target:.1f} °C "
+                        f"({room.guest_offset:+.1f} °C fra {room.settings.desired_setpoint:.1f} °C). ")
+            return ""
+        if room.occupancy_state == "preparing":
+            return (f"Klargøring: målet flyttes {config.PREP_RATE_PER_HOUR:g} °C i timen mod "
+                    f"{room.settings.desired_setpoint:.1f} °C (nu {room.target:.1f} °C). ")
+        return ""
+
+    @staticmethod
+    def _manual_review_case(types: List[str], alerts: List[str], active_minutes: int,
+                            hvac_mode: Optional[str]):
+        """Årsag, hvad automatikken har forsøgt, og forslag for en manual_review-situation."""
+        cause = " ".join(alerts) or "Data ser upålidelige ud."
+        if "no_response" in types:
+            mode = {"heat": "varmet", "cool": "kølet"}.get(hvac_mode, "reguleret")
+            attempted = (f"Anlægget har {mode} i {active_minutes} min uden effekt. Automatikken har "
+                         "derefter stoppet reguleringen og slukket anlægget (sikker tilstand).")
+            suggestion = ("Kontrollér anlægget (ventil, blæser, strøm) og temperaturføleren, og om et "
+                          "vindue eller en dør står åbent.")
+        else:
+            attempted = ("Automatikken har ikke reguleret på den upålidelige måling. Anlægget er "
+                         "slukket (sikker tilstand), og setpunktet er uændret.")
+            suggestion = "Kontrollér og kalibrér temperaturføleren, og tjek dens kabel og placering."
+        return cause, attempted, suggestion
+
+    # --- Kræver tekniker (R8) ---------------------------------------------------------
+
+    def open_technician_case(self, number: str) -> Optional[Alert]:
+        return next((a for a in self.alerts if a.room == number and a.type == TECHNICIAN_ALERT
+                     and not a.acknowledged), None)
+
+    def require_technician(self, room: Room, cause: str, attempted: str, suggestion: str) -> Alert:
+        """Stop automatikken på værelset og opret en sag "Kræver tekniker" (regel R8).
+
+        Værelset sættes i manuel kontrol (anlægget slukkes), der oprettes en kritisk alarm med
+        årsag, forsøg og forslag, sagen logges i agentens hændelseslog, og der sendes mail.
+        Er der allerede en åben sag på værelset, oprettes ingen ny.
+        """
+        room.locked = True
+        room.hvac_active_ticks = 0
+        room.tech_ticks = 0
+        existing = self.open_technician_case(room.number)
+        if existing:
+            return existing
+        alert = self._raise_alert(
+            room, TECHNICIAN_ALERT, f"Kræver tekniker: {cause}",
+            cause=cause, attempted=attempted, suggestion=suggestion,
+        )
+        self.agent.log_event(
+            self, room, "Kræver tekniker",
+            f"Automatikken stopper. Årsag: {cause} Forsøgt: {attempted}",
+            f"Manuel kontrol, alarm og mail oprettet. Forslag: {suggestion}", "R8", "warning",
+        )
+        return alert
+
+    def resolve_technician(self, number: str) -> int:
+        """Teknikeren afslutter sagen: alle værelsets åbne alarmer kvitteres, og styringen
+        genoptages. Returnerer antallet af kvitterede alarmer."""
+        with self.lock:
+            open_alerts = [a for a in self.alerts if a.room == number and not a.acknowledged]
+            for alert in open_alerts:
+                self.acknowledge(alert.id)
+            room = self.rooms[number]
+            if open_alerts:
+                self.agent.log_event(self, room, "Sag afsluttet af tekniker",
+                                     f"{len(open_alerts)} alarm(er) kvitteret",
+                                     "Temperaturstyringen genoptages", "R8", "info")
+            return len(open_alerts)
 
     def _tick_scenario(self, room: Room) -> None:
         if room.scenario and room.scenario_ticks_left is not None:
@@ -482,16 +706,17 @@ class Hotel:
             for a in self.alerts
         )
 
-    def raise_alert(self, room: Room, anomaly_type: str, message: str) -> None:
-        self._raise_alert(room, anomaly_type, message)
+    def raise_alert(self, room: Room, anomaly_type: str, message: str, notify: bool = True) -> None:
+        self._raise_alert(room, anomaly_type, message, notify=notify)
 
-    def _raise_alert(self, room: Room, anomaly_type: str, message: str) -> None:
+    def _raise_alert(self, room: Room, anomaly_type: str, message: str, notify: bool = True,
+                     **case) -> Optional[Alert]:
         already_open = any(
             a.room == room.number and a.type == anomaly_type and not a.acknowledged
             for a in self.alerts
         )
         if already_open:
-            return
+            return None
         severity = "warning" if anomaly_type in ("very_cold", "very_hot", "oscillation") else "critical"
         alert = Alert(
             id=self.next_alert_id,
@@ -500,11 +725,14 @@ class Hotel:
             type=anomaly_type,
             severity=severity,
             message=message,
+            **case,
         )
         self.next_alert_id += 1
         self.alerts.append(alert)
         logger.warning("ALARM #%d værelse %s: %s", alert.id, room.number, message)
-        notifier.notify_alert(alert, room)  # Mail (hvis sat op i .env)
+        if notify:
+            notifier.notify_alert(alert, room)  # Mail (hvis sat op i .env)
+        return alert
 
     def acknowledge(self, alert_id: int) -> Alert:
         """Kvittér for en alarm. Er alle værelsets alarmer kvitteret, låses det op."""
@@ -518,6 +746,7 @@ class Hotel:
                 room.locked = False
                 room.action = "maintain"
                 room.hvac_active_ticks = 0
+                room.tech_ticks = 0
             logger.info("ALARM #%d kvitteret (værelse %s)", alert_id, alert.room)
             return alert
 
@@ -600,7 +829,10 @@ class Hotel:
                 k: v for k, v in new.model_dump().items() if room.settings.model_dump()[k] != v
             }
             room.settings = new
-            room.target = new.desired_setpoint
+            if not room.occupied and new.setpoint_offset:
+                # Gæstens valg gælder kun et optaget værelse
+                room.settings = new = new.model_copy(update={"setpoint_offset": 0.0})
+            self._update_target(room)
             logger.info("SYSTEMCENTER værelse %s: %s", number, changed or "ingen ændringer")
             return new
 
@@ -665,6 +897,8 @@ class Hotel:
             return "Pause (vindue åbent)"
         if room.occupied or not room.settings.standby_enabled:
             return "Komfort"
+        if room.occupancy_state == "preparing":
+            return "Klargøring"
         return "Standby"
 
     def comfort_status(self, room: Room) -> str:
@@ -701,8 +935,11 @@ class Hotel:
             logger.info("MODEL skiftet: handlinger vælges nu af %s", model)
 
     def set_occupied(self, number: str, occupied: bool) -> None:
-        with self.lock:
-            self.rooms[number].occupied = occupied
+        """Bruges af det gamle "optaget"-flueben: svarer til check-in/check-out."""
+        if occupied:
+            self.check_in(number)
+        else:
+            self.check_out(number)
 
     # --- Til dashboardet ---------------------------------------------------------
 
@@ -715,6 +952,24 @@ class Hotel:
             return "paused"  # Vindue-pause eller R7-forløb (afhjælpning/genstart/verifikation)
         return "ok"
 
+    def guest_info(self, room: Room) -> dict:
+        """Tilstand og gæstetermostat til værelsespanelet."""
+        s = room.settings
+        allowed = min(s.setpoint_offset_range, config.GUEST_OFFSET_RANGE)
+        low, high = self.automation_limits(room)
+        return {
+            "occupancy_state": room.occupancy_state,
+            "occupancy_label": OCCUPANCY_LABELS[room.occupancy_state],
+            "standard_temperature": s.desired_setpoint,
+            "guest_offset": room.guest_offset,
+            "guest_setpoint": round(s.desired_setpoint + room.guest_offset, 1),
+            "guest_min": max(low, s.desired_setpoint - allowed),
+            "guest_max": min(high, s.desired_setpoint + allowed),
+            "prep_target": None if room.prep_target is None else round(room.prep_target, 1),
+            "automation_limits": [low, high],
+            "technician_override": s.technician_override,
+        }
+
     def room_detail(self, number: str) -> dict:
         """Ét værelse inkl. historik (til grafen i dashboardet)."""
         with self.lock:
@@ -726,6 +981,7 @@ class Hotel:
                 "insulation": r.insulation,
                 "occupied": r.occupied,
                 "target": r.target,
+                **self.guest_info(r),
                 "temperature": r.reading,
                 "recommended": r.recommended,
                 "action": r.action,
@@ -777,6 +1033,7 @@ class Hotel:
                         "floor": r.floor,
                         "orientation": r.orientation,
                         "occupied": r.occupied,
+                        "occupancy_state": r.occupancy_state,
                         "target": r.target,
                         "temperature": r.reading,
                         "recommended": r.recommended,
@@ -799,8 +1056,10 @@ class Hotel:
                 "alerts": [a.__dict__ for a in reversed(self.alerts)],
                 "agent": self.agent.status(),
                 "random_windows": self.random_windows,
+                "random_guests": self.random_guests,
+                "automation_limits": [config.AUTO_MIN_SETPOINT, config.AUTO_MAX_SETPOINT],
             }
 
 
-# Én delt simulering for hele API'et (med tilfældige vindueshændelser slået til)
-hotel = Hotel(random_windows=True)
+# Én delt simulering for hele API'et (med tilfældige vinduer og gæster slået til)
+hotel = Hotel(random_windows=True, random_guests=True)
