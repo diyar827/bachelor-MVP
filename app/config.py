@@ -1,6 +1,6 @@
 """Samlede konstanter for MVP'en, så alle grænser står ét sted."""
 
-DEFAULT_TARGET_TEMPERATURE = 22.0  # Ønsket komforttemperatur (°C)
+DEFAULT_TARGET_TEMPERATURE = 20.0  # Standardtemperatur for alle værelser (°C)
 TOLERANCE = 1.0                    # ±1 °C: inden for dette gøres intet
 UNOCCUPIED_TOLERANCE = 2.0         # Tomt værelse: bredere bånd, spar energi
 
@@ -8,10 +8,25 @@ MAX_ADJUSTMENT_PER_STEP = 2.0      # Sikkerhedsgrænse: maks. ændring pr. regul
 MIN_SETPOINT = 16.0                # Laveste setpoint systemet må foreslå
 MAX_SETPOINT = 26.0                # Højeste setpoint systemet må foreslå
 
+# Automatikkens grænse: agent, ML-model, beslutningstræ og regler må aldrig sætte et mål
+# uden for dette interval, heller ikke når gæstens valg og ML-modellens korrektion lægges
+# sammen. Kun teknikeren må gå uden for grænsen via systemcenteret.
+AUTO_MIN_SETPOINT = 17.0
+AUTO_MAX_SETPOINT = 23.0
+
+# Gæster og tilstande (Optaget / Klargøring / Standby)
+GUEST_OFFSET_RANGE = 3.0           # Gæsten må justere ±3 °C fra standardtemperaturen
+PREP_RATE_PER_HOUR = 0.5           # Klargøring: målet flyttes højst 0,5 °C i timen mod 20 °C
+
+# Agentens regel R8 "Kræver tekniker": værelset kan ikke holdes inden for grænsen
+TECH_MARGIN = 0.5                  # Så langt uden for 17–23 °C, før det tæller (°C)
+TECH_MINUTES = 60                  # ... i så mange minutter i træk, mens anlægget varmer/køler
+TECH_MIN_RECOVERY_PER_HOUR = 1.0   # ... og temperaturen nærmer sig grænsen langsommere end dette
+
 FORECAST_TREND_THRESHOLD = 3.0     # Ændring i udetemperatur (°C), der regnes som "markant"
 
 # Anomali-grænser
-VERY_COLD = 17.0                   # Under dette: meget koldt værelse
+VERY_COLD = 16.0                   # Under dette: meget koldt værelse (under automatikkens grænse 17 °C)
 VERY_HOT = 27.0                    # Over dette: meget varmt værelse
 SENSOR_MIN = 5.0                   # Under dette indendørs: sandsynlig sensorfejl
 SENSOR_MAX = 45.0                  # Over dette indendørs: sandsynlig sensorfejl

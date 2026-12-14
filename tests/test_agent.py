@@ -107,7 +107,9 @@ def test_invalid_window_sensor_gives_manual_review():
     assert room.locked
     assert room.agent_state == "normal"  # Agenten handlede ikke på den ugyldige måling
     assert any(a.room == "201" and a.type == "window_sensor_fault" for a in h.alerts)
-    assert events(h, "201")[0]["rule"] == "R4"
+    rules = [e["rule"] for e in events(h, "201")]
+    assert rules[:2] == ["R8", "R4"]  # R4 handler, og sagen "Kræver tekniker" oprettes (R8)
+    assert h.open_technician_case("201") is not None
 
 
 # 5) Agenten overskriver ikke en aktiv alarm eller manuel kontrol
@@ -261,7 +263,10 @@ def test_restart_does_not_help_escalates_to_manual_control(monkeypatch):
     alert = next(a for a in h.alerts if a.room == ROOM and a.type == "oscillation_persistent")
     assert alert.severity == "critical"
     assert ESCALATION_MESSAGE in alert.message
-    assert alert in sent
+    # Én mail pr. hændelse: sagen "Kræver tekniker" (R8) med årsag, forsøg og forslag
+    case = h.open_technician_case(ROOM)
+    assert case in sent and alert not in sent
+    assert ESCALATION_MESSAGE in case.cause and "genstartet" in case.attempted and case.suggestion
     assert room.agent_state == "normal"
     h.step()
     assert room.action == "manual_review"  # Anlægget er slukket, indtil en medarbejder kvitterer

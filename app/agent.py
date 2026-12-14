@@ -40,6 +40,14 @@ Regler:
       hysteresen sættes tilbage. Alle grænser og tider står i app/config.py.
       Genstarten er den ENESTE indgribende handling, agenten selv må udføre; alt andet
       risikabelt overlades fortsat til personalet.
+- R8  Kræver tekniker. Automatikken må kun sætte mål inden for 17–23 °C. Ligger værelset mere
+      end TECH_MARGIN uden for grænsen i TECH_MINUTES, mens anlægget varmer (koldt) eller
+      køler (varmt), og nærmer temperaturen sig grænsen langsommere end
+      TECH_MIN_RECOVERY_PER_HOUR, stopper agenten: manuel kontrol, en kritisk alarm
+      "Kræver tekniker", en hændelse i loggen og en mail. Det samme sker i alle andre
+      situationer, der ender i manuel kontrol (sensorfejl, ingen reaktion, R4 og R7).
+      Hver sag viser årsag, hvad automatikken har forsøgt, og et forslag til teknikeren.
+      Kræver gyldig, lukket vinduessensor og normal agenttilstand (ellers gælder R1-R7).
 
 ALT ER SIMULERET. Agenten er ikke forbundet til rigtige A/C-, HVAC- eller CTS-anlæg.
 Også genstarten i R7 er kun en simuleret kommando til simuleringen i app/hotel.py.
@@ -73,7 +81,7 @@ class AgentEvent:
     event: str      # Hvad der skete, fx "Vindue åbnet"
     decision: str   # Hvad agenten besluttede, og hvorfor
     result: str     # Hvad der kom ud af det (verificeret)
-    rule: str       # Hvilken regel der blev brugt (R1-R7)
+    rule: str       # Hvilken regel der blev brugt (R1-R8)
     level: str = "info"  # info, action, warning
 
 
@@ -147,6 +155,8 @@ class WindowAgent:
         self._handle_window(hotel, room)
         if room.agent_state == "normal":
             self._maybe_start_r7(hotel, room)
+        if room.agent_state == "normal":
+            self._check_limits(hotel, room)
 
     def _handle_window(self, hotel: "Hotel", room: "Room") -> None:
         # 1) Observér
@@ -163,11 +173,18 @@ class WindowAgent:
                     room, "window_sensor_fault",
                     "Vinduessensoren melder ingen gyldig værdi. Agenten handler ikke automatisk; "
                     "kontrollér vinduet og sensoren.",
+                    notify=False,  # Mailen sendes med sagen "Kræver tekniker" (R8)
                 )
                 room.locked = True  # Manuel kontrol (eksisterende sikkerhedsmekanisme)
                 self._log(hotel, room, "Vinduessensor ugyldig",
                           "Ingen automatisk handling på en ugyldig måling. Markér til manuel kontrol",
                           "Advarsel oprettet, værelset afventer manuel kontrol", "R4", "warning")
+                hotel.require_technician(
+                    room, "Vinduessensoren melder ingen gyldig værdi.",
+                    "Agenten har ikke handlet på den ugyldige måling og har sat værelset i manuel "
+                    "kontrol (R4).",
+                    "Kontrollér vinduet og vinduessensoren (batteri, magnet og forbindelse).",
+                )
             return
 
         if sensor == "open":
@@ -396,12 +413,22 @@ class WindowAgent:
         """Trin e: manuel kontrol + kritisk alarm (sendes som mail via notifieren)."""
         self._end_r7(hotel, room)
         room.locked = True
-        hotel.raise_alert(room, "oscillation_persistent", ESCALATION_MESSAGE + ".")
+        # Mailen sendes med sagen "Kræver tekniker" herunder (R8), så der kun kommer én
+        hotel.raise_alert(room, "oscillation_persistent", ESCALATION_MESSAGE + ".", notify=False)
         ok = room.locked and hotel.has_open_alert(room.number, critical_only=True)
         self._log(hotel, room, event, decision,
                   "Manuel kontrol og kritisk alarm oprettet (verificeret). Mail sendes, hvis sat op"
                   if ok else "FEJL: værelset kunne ikke sættes i manuel kontrol",
                   "R7", "warning")
+        restarted = self._last_restart.get(room.number)
+        hotel.require_technician(
+            room, ESCALATION_MESSAGE + ".",
+            f"Hysteresen er hævet midlertidigt med {config.RESTART_HYSTERESIS_STEP:g} °C"
+            + (f", og anlægget er genstartet (simuleret) kl. {restarted.strftime('%H:%M')}"
+               if restarted else "")
+            + ". Svingningerne fortsatte (R7).",
+            "Kontrollér regulatorens indstillinger, ventilen og temperaturføleren.",
+        )
 
     def _abort_r7(self, hotel: "Hotel", room: "Room", reason: str) -> None:
         """En forudsætning er brudt undervejs: stop R7 sikkert, og lad R1-R6 tage over."""
@@ -418,7 +445,47 @@ class WindowAgent:
                   f"Afhjælpningen stoppes, fordi {reason}. Hysteresen er sat tilbage",
                   "Ingen genstart. De øvrige regler (R1-R6) gælder", "R7", "warning")
 
+    # --- R8: kan værelset ikke holdes inden for 17–23 °C? --------------------------------
+
+    def _check_limits(self, hotel: "Hotel", room: "Room") -> None:
+        """R8: værelset ligger uden for grænsen, selvom anlægget arbejder → kræver tekniker."""
+        if room.locked or room.window_sensor != "closed":
+            room.tech_ticks = 0
+            return
+        low, high = hotel.automation_limits(room)
+        margin = config.TECH_MARGIN
+        cold = room.reading < low - margin and room.action == "heat"
+        hot = room.reading > high + margin and room.action == "cool"
+        if not (cold or hot):
+            room.tech_ticks = 0
+            return
+        room.tech_ticks += 1
+        window = self._ticks(config.TECH_MINUTES)
+        if room.tech_ticks < window:
+            return
+        readings = room.history[-(window + 1):]
+        progress = (readings[-1] - readings[0]) * (1 if cold else -1)
+        needed = config.TECH_MIN_RECOVERY_PER_HOUR * config.TECH_MINUTES / 60
+        if progress >= needed:
+            return  # Temperaturen er på vej tilbage, fx efter et åbent vindue
+        limit = low if cold else high
+        what = "varmet" if cold else "kølet"
+        hotel.require_technician(
+            room,
+            f"Værelset kan ikke holdes inden for {low:.0f}–{high:.0f} °C: målt {room.reading:.1f} °C, "
+            f"{'under' if cold else 'over'} grænsen på {limit:.0f} °C i {config.TECH_MINUTES} min.",
+            f"Anlægget har {what} mod {room.recommended:.1f} °C (styringen står ved grænsen), "
+            f"men temperaturen har kun flyttet sig {progress:+.1f} °C den seneste time.",
+            "Kontrollér anlæggets kapacitet og ventil, og om vinduer, døre eller facade er utætte. "
+            "Teknikeren kan om nødvendigt sætte et setpunkt uden for grænsen i systemcenteret.",
+        )
+
     # --- Log -------------------------------------------------------------------------
+
+    def log_event(self, hotel: "Hotel", room: "Room", event: str, decision: str, result: str,
+                  rule: str, level: str = "info") -> None:
+        """Skriv en hændelse i agentens log (bruges også af hotellet til sager, R8)."""
+        self._log(hotel, room, event, decision, result, rule, level)
 
     def _log(self, hotel: "Hotel", room: "Room", event: str, decision: str, result: str,
              rule: str, level: str) -> None:
@@ -451,6 +518,11 @@ class WindowAgent:
                 "cooldown_hours": config.RESTART_COOLDOWN_HOURS,
                 "hysteresis_step": config.RESTART_HYSTERESIS_STEP,
                 "in_progress": len(self._r7),
+            },
+            "technician": {
+                "margin": config.TECH_MARGIN,
+                "minutes": config.TECH_MINUTES,
+                "limits": [config.AUTO_MIN_SETPOINT, config.AUTO_MAX_SETPOINT],
             },
             "actions_taken": self.actions_taken,
             "cycles": self.cycles,

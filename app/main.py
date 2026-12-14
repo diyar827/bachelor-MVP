@@ -187,6 +187,17 @@ class AgentSettings(BaseModel):
         None, ge=10, le=240, description="Ventetid efter lukket vindue, før styringen genoptages"
     )
     random_windows: Optional[bool] = Field(None, description="Tilfældige vindueshændelser fra gæster")
+    random_guests: Optional[bool] = Field(
+        None, description="Tilfældige check-ins, check-outs og justeringer af termostaten"
+    )
+
+
+class ThermostatRequest(BaseModel):
+    setpoint: float = Field(
+        ..., ge=10, le=30,
+        description="Gæstens ønskede temperatur (°C). Standard 20 °C ±3 °C, i trin på 0,5 °C.",
+        examples=[22.5],
+    )
 
 
 def _room_or_404(number: str):
@@ -218,7 +229,10 @@ def agent_settings(settings: AgentSettings) -> dict:
             hotel.agent.resume_delay_minutes = settings.resume_delay_minutes
         if settings.random_windows is not None:
             hotel.random_windows = settings.random_windows
-        return {**hotel.agent.status(), "random_windows": hotel.random_windows}
+        if settings.random_guests is not None:
+            hotel.random_guests = settings.random_guests
+        return {**hotel.agent.status(), "random_windows": hotel.random_windows,
+                "random_guests": hotel.random_guests}
 
 
 @app.get("/api/agent/events")
@@ -341,6 +355,51 @@ def room_occupancy(number: str, request: OccupancyRequest) -> dict:
         raise HTTPException(404, f"Værelse {number} findes ikke")
     hotel.set_occupied(number, request.occupied)
     return {"room": number, "occupied": request.occupied}
+
+
+# --- Gæster: check-in, check-out og termostat ----------------------------------------
+
+@app.post("/api/rooms/{number}/check-in")
+def room_check_in(number: str) -> dict:
+    """Ny gæst: værelset bliver Optaget med standardtemperaturen (20 °C)."""
+    _room_or_404(number)
+    hotel.check_in(number)
+    return hotel.guest_info(hotel.rooms[number]) | {"room": number}
+
+
+@app.post("/api/rooms/{number}/check-out")
+def room_check_out(number: str) -> dict:
+    """Check-out: gæstens valg nulstilles, og værelset går i Klargøring mod 20 °C."""
+    _room_or_404(number)
+    hotel.check_out(number)
+    return hotel.guest_info(hotel.rooms[number]) | {"room": number}
+
+
+@app.post("/api/rooms/{number}/thermostat")
+def room_thermostat(number: str, request: ThermostatRequest) -> dict:
+    """Gæstens termostat i værelsespanelet: 17–23 °C (20 °C ±3 °C). Kun når værelset er optaget."""
+    _room_or_404(number)
+    try:
+        hotel.set_guest_setpoint(number, request.setpoint)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return hotel.guest_info(hotel.rooms[number]) | {"room": number}
+
+
+@app.get("/api/technician/cases")
+def technician_cases() -> list:
+    """Åbne sager "Kræver tekniker" (nyeste først)."""
+    with hotel.lock:
+        return [a.__dict__ for a in reversed(hotel.alerts)
+                if a.type == "technician_required" and not a.acknowledged]
+
+
+@app.post("/api/rooms/{number}/technician/resolve")
+def resolve_technician(number: str) -> dict:
+    """Teknikeren afslutter sagen: værelsets åbne alarmer kvitteres, og styringen genoptages."""
+    _room_or_404(number)
+    count = hotel.resolve_technician(number)
+    return {"room": number, "acknowledged": count, "locked": hotel.rooms[number].locked}
 
 
 @app.post("/api/weather")
