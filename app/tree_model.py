@@ -15,7 +15,6 @@ en erfaren driftsleder. Ud over de almindelige regler sparer driftslederen strø
 Træet skal selv lære disse mønstre ud fra data; de er ikke skrevet ind i træet.
 """
 
-import math
 from typing import List, Optional, Tuple
 
 import numpy as np

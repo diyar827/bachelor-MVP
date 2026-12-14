@@ -25,29 +25,29 @@ Værelset er i én af tre tilstande (se Room.occupancy_state):
 Automatikken sætter aldrig et mål uden for 17–23 °C (config.AUTO_MIN/MAX_SETPOINT).
 """
 
-import hashlib
-import json
 import math
 import random
 import threading
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from app import anomaly, config, service
 from app.agent import WindowAgent
-from app.notifier import notifier
+from app.domain.alert import Alert, severity_for
+from app.domain.events import AlertAcknowledged, AlertRaised, EventBus, TechnicianCaseOpened
+from app.domain.room import ORIENTATION_PEAK_HOUR, Room
+from app.domain.value_objects import RoomNumber
+from app.infrastructure.event_handlers import log_handler_error, register_default_handlers
+from app.infrastructure.room_repository import InMemoryRoomRepository, load_room_numbers
 from app.room_settings import (
     FAN_LABELS, FAN_RATE, RoomSettings, RoomSettingsUpdate, apply_settings, climate_mode,
     effective_fan, ventilation_on, bathroom_target, floor_heating_should_run,
 )
-from app.logging_config import get_logger
+from app.infrastructure.log import get_logger
 from app.schemas import TemperatureInput
 
 logger = get_logger()
 
-ROOMS_FILE = Path(__file__).resolve().parent.parent / "data" / "rooms.json"
 TICK_MINUTES = 10
 HVAC_RATE = 0.4          # Maks. °C anlægget kan flytte temperaturen pr. tick
 KWH_PER_DEGREE = 0.3     # Simuleret energiforbrug: kWh pr. °C anlægget flytter
@@ -77,7 +77,6 @@ SEASONS = {
     "vinter": {"mean": 3.0, "amplitude": 3.0, "sun": 0.05},
     "sommer": {"mean": 19.0, "amplitude": 7.0, "sun": 0.25},
 }
-ORIENTATION_PEAK_HOUR = {"Øst": 9, "Syd": 13, "Vest": 17, "Nord": None}
 
 # Scenarier, der kan startes på ét værelse: varighed i ticks + beskrivelse.
 # (Vinduer styres nu for sig selv: se set_window og agenten.)
@@ -94,8 +93,6 @@ OSCILLATION_SCENARIOS = {
     "temperature_oscillation_persistent": False,
 }
 OSCILLATION_SWING = 0.9  # °C over/under den "rigtige" temperatur, når scenariet pendler
-# Agent-tilstande, hvor anlægget står stille (resten kører anlægget normalt)
-AGENT_PAUSE_STATES = ("paused_window_open", "waiting_to_resume", "restarting")
 # Scenarier for hele hotellet (vejret)
 WEATHER_SCENARIOS = {
     "heatwave": (24, 12.0, "Hedebølge"),
@@ -103,136 +100,15 @@ WEATHER_SCENARIOS = {
 }
 
 
-def load_room_numbers(path: Path = ROOMS_FILE) -> List[str]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return [str(n) for n in data["rooms"]]
-
-
-@dataclass
-class Alert:
-    id: int
-    room: str
-    time: str
-    type: str
-    severity: str
-    message: str
-    acknowledged: bool = False
-    # Kun for sager "Kræver tekniker" (R8):
-    cause: Optional[str] = None       # Årsag
-    attempted: Optional[str] = None   # Hvad automatikken har forsøgt
-    suggestion: Optional[str] = None  # Forslag til teknikeren
-
-
-@dataclass
-class Room:
-    number: str
-    floor: int
-    orientation: str
-    insulation: float        # Varmetab mod udeluft pr. tick (højere = dårligere isoleret)
-    target: float
-    occupied: bool
-    true_temp: float         # Den "rigtige" temperatur i simuleringen
-    reading: float = 0.0     # Det sensoren viser
-    recommended: float = 22.0
-    action: str = "maintain"
-    adjustment: float = 0.0
-    confidence: float = 0.0
-    explanation: str = ""
-    anomaly_types: List[str] = field(default_factory=list)
-    hvac_active_ticks: int = 0
-    locked: bool = False     # True = venter på manuel kontrol
-    scenario: Optional[str] = None
-    scenario_ticks_left: Optional[int] = 0
-    history: List[float] = field(default_factory=list)
-    setpoint_history: List[float] = field(default_factory=list)
-    energy_kwh: float = 0.0
-    models: Optional[dict] = None  # Hvad hver model foreslog ved seneste beslutning
-    window_open: bool = False          # Om vinduet RENT FYSISK er åbent (simuleret)
-    window_sensor_fault: bool = False  # Simuleret fejl: sensoren melder ingen gyldig værdi
-    # normal, paused_window_open, waiting_to_resume (vindue) eller
-    # restart_mitigating, restarting, restart_verifying (R7: svingninger)
-    agent_state: str = "normal"
-    agent_last: Optional[dict] = None  # Agentens seneste hændelse for dette værelse
-    settings: Optional[RoomSettings] = None  # Systemcenterets indstillinger
-    climate_mode: str = "standby"      # heating, cooling, standby eller off
-    fan: str = "low"                   # Fan-trin i brug lige nu
-    hvac_power: float = 0.0            # Seneste effekt fra anlægget (°C pr. tick, + varme, − køl)
-    ventilation_running: bool = False  # Kører ventilationen (spjæld åbne) lige nu
-    bath_temp: float = 22.0            # Badeværelsets temperatur (simuleret)
-    floor_heating_on: bool = False     # Gulvvarmen i badeværelset
-    hvac_on_ticks: int = 0             # Antal ticks i træk, anlægget har kørt (til svingninger)
-    oscillation_offset: float = 0.0    # Scenariets aktuelle udsving oven på temperaturen
-    prep_target: Optional[float] = None  # Klargøring: målet, der flyttes gradvist mod 20 °C
-    tech_ticks: int = 0                # R8: ticks i træk uden for grænsen (bruges af agenten)
-
-    @property
-    def occupancy_state(self) -> str:
-        """'occupied' (Optaget), 'preparing' (Klargøring) eller 'standby'."""
-        if self.occupied:
-            return "occupied"
-        return "preparing" if self.prep_target is not None else "standby"
-
-    @property
-    def guest_offset(self) -> float:
-        """Gæstens valg i °C (gemt som setpunktsstilleren i systemcenteret)."""
-        return self.settings.setpoint_offset if self.settings else 0.0
-
-    @property
-    def window_sensor(self) -> Optional[str]:
-        """Det vinduessensoren melder: 'open', 'closed' eller None ved sensorfejl."""
-        if self.window_sensor_fault:
-            return None
-        return "open" if self.window_open else "closed"
-
-    @property
-    def agent_paused(self) -> bool:
-        """Står anlægget stille på grund af agenten (vindue eller R7-genstart)?"""
-        return self.agent_state in AGENT_PAUSE_STATES
-
-    @property
-    def ac_status(self) -> str:
-        """'paused' (agenten), 'off' (slukket/manuel kontrol) eller 'on'."""
-        if self.agent_paused:
-            return "paused"
-        if self.locked or self.action in ("off", "manual_review"):
-            return "off"
-        return "on"
-
-    @classmethod
-    def from_number(cls, number: str) -> "Room":
-        """Lav en fiktiv, men fast, profil ud fra værelsesnummeret."""
-        seed = int(hashlib.md5(number.encode()).hexdigest(), 16) % (2**32)
-        rng = random.Random(seed)
-        digits = "".join(c for c in number if c.isdigit())
-        floor = int(digits[:-2]) if len(digits) >= 3 else 1
-        # Tidligere fik hvert værelse et tilfældigt mål på 21-23 °C. Nu har alle 20 °C som
-        # standard. Trækket beholdes, så resten af profilen (sol, isolering, belægning) er uændret.
-        rng.choice([21.0, 21.5, 22.0, 22.5, 23.0])
-        target = config.DEFAULT_TARGET_TEMPERATURE
-        start = round(target + rng.uniform(-1.5, 1.5), 1)  # Starttemperaturen varierer stadig lidt
-        return cls(
-            number=number,
-            floor=floor,
-            orientation=rng.choice(list(ORIENTATION_PEAK_HOUR)),
-            insulation=round(rng.uniform(0.004, 0.01), 4),
-            target=target,
-            occupied=rng.random() < 0.75,
-            true_temp=start,
-            reading=start,
-            recommended=target,
-            history=[start],
-            setpoint_history=[target],
-            settings=RoomSettings.defaults_for(target),
-            bath_temp=round(start + rng.uniform(0.0, 1.5), 1),
-        )
-
-
 class Hotel:
     """Holder alle værelser, alarmer og simuleringens tilstand."""
 
     def __init__(self, room_numbers: Optional[List[str]] = None, season: str = "vinter",
-                 random_windows: bool = False, random_guests: bool = False):
+                 random_windows: bool = False, random_guests: bool = False,
+                 events: Optional[EventBus] = None):
         self.lock = threading.RLock()
+        # Domæne-events: mail og audit-log lytter på dem (se app/infrastructure/event_handlers.py)
+        self.events = events or register_default_handlers(EventBus())
         self.agent = WindowAgent()
         self.random_windows = random_windows  # Tilfældige vindueshændelser fra "gæster"
         self.random_guests = random_guests    # Tilfældige check-ins, check-outs og justeringer
@@ -243,7 +119,9 @@ class Hotel:
     def reset(self, room_numbers: Optional[List[str]] = None, season: Optional[str] = None) -> None:
         numbers = room_numbers or load_room_numbers()
         self.season = season or getattr(self, "season", "vinter")
-        self.rooms: Dict[str, Room] = {n: Room.from_number(n) for n in numbers}
+        self.rooms = InMemoryRoomRepository()
+        for n in numbers:
+            self.rooms.add(Room.from_number(str(RoomNumber(n))))
         self.alerts: List[Alert] = []
         self.next_alert_id = 1
         self.sim_time = datetime(2026, 12, 8, 6, 0)
@@ -711,43 +589,41 @@ class Hotel:
 
     def _raise_alert(self, room: Room, anomaly_type: str, message: str, notify: bool = True,
                      **case) -> Optional[Alert]:
-        already_open = any(
-            a.room == room.number and a.type == anomaly_type and not a.acknowledged
-            for a in self.alerts
-        )
-        if already_open:
+        if any(a.is_open_for(room.number, anomaly_type) for a in self.alerts):
             return None
-        severity = "warning" if anomaly_type in ("very_cold", "very_hot", "oscillation") else "critical"
         alert = Alert(
             id=self.next_alert_id,
             room=room.number,
             time=self.sim_time.strftime("%d-%m %H:%M"),
             type=anomaly_type,
-            severity=severity,
+            severity=severity_for(anomaly_type),
             message=message,
             **case,
         )
         self.next_alert_id += 1
         self.alerts.append(alert)
         logger.warning("ALARM #%d værelse %s: %s", alert.id, room.number, message)
-        if notify:
-            notifier.notify_alert(alert, room)  # Mail (hvis sat op i .env)
+        # Domæne-event: infrastrukturen sender mail (hvis sat op i .env) og skriver audit-log
+        if anomaly_type == TECHNICIAN_ALERT:
+            self.events.publish(TechnicianCaseOpened(alert, room), on_error=log_handler_error)
+        else:
+            self.events.publish(AlertRaised(alert, room, notify), on_error=log_handler_error)
         return alert
 
     def acknowledge(self, alert_id: int) -> Alert:
         """Kvittér for en alarm. Er alle værelsets alarmer kvitteret, låses det op."""
         with self.lock:
             alert = next(a for a in self.alerts if a.id == alert_id)
-            alert.acknowledged = True
+            alert.acknowledge()
             room = self.rooms.get(alert.room)
-            if room and not any(
-                a.room == room.number and not a.acknowledged for a in self.alerts
-            ):
+            unlocked = bool(room) and not any(a.is_open_for(room.number) for a in self.alerts)
+            if unlocked:
                 room.locked = False
                 room.action = "maintain"
                 room.hvac_active_ticks = 0
                 room.tech_ticks = 0
             logger.info("ALARM #%d kvitteret (værelse %s)", alert_id, alert.room)
+            self.events.publish(AlertAcknowledged(alert, unlocked), on_error=log_handler_error)
             return alert
 
     # --- Scenarier og indstillinger -----------------------------------------------

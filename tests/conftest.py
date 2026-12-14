@@ -2,6 +2,14 @@ import os
 
 # Testene må aldrig sende rigtige mails, heller ikke hvis .env er udfyldt.
 os.environ["ALERT_EMAIL_DISABLED"] = "1"
+# API-nøglen slås fra i de almindelige tests (tests/test_security.py tester den for sig),
+# så en API_KEY i en lokal .env ikke får testene til at fejle.
+os.environ["API_KEY"] = ""
+os.environ.pop("REQUIRE_API_KEY", None)
+# Audit-loggen skrives til en midlertidig fil i stedet for logs/audit.jsonl
+import tempfile  # noqa: E402
+
+os.environ["AUDIT_LOG_FILE"] = os.path.join(tempfile.mkdtemp(prefix="audit-"), "audit.jsonl")
 
 import pytest
 from fastapi.testclient import TestClient

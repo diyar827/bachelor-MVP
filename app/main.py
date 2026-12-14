@@ -6,21 +6,25 @@ Swagger:    http://127.0.0.1:8000/docs
 """
 
 import asyncio
-import subprocess
+# subprocess kører kun den faste pytest-kommando i run_tests (ingen brugerinput)
+import subprocess  # nosec B404
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import anomaly, service
 from app.hotel import ROOM_SCENARIOS, SEASONS, WEATHER_SCENARIOS, hotel, load_room_numbers
-from app.logging_config import get_logger
-from app.notifier import notifier
+from app.infrastructure.log import get_logger
+from app.domain.value_objects import RoomNumber
+from app.infrastructure.audit import audit_log
+from app.infrastructure.email_notifier import notifier
+from app.infrastructure.security import SECURITY_HEADERS, api_keys, is_local_request, require_api_key
 from app.room_settings import RoomSettingsUpdate, limits as settings_limits
 from pydantic import ValidationError
 from app.ml_model import model as regression_model
@@ -58,10 +62,40 @@ app = FastAPI(
 )
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+# Endpoints, der ændrer noget, kræver API-nøglen (se app/infrastructure/security.py)
+PROTECTED = [Depends(require_api_key)]
+MUTATING_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+
+@app.middleware("http")
+async def security_and_audit(request: Request, call_next):
+    """Sikkerheds-headere på alle svar + audit-log af alle kald, der ændrer noget."""
+    response = await call_next(request)
+    for header, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
+    if request.method in MUTATING_METHODS and request.url.path.startswith("/api/"):
+        audit_log.record(
+            "api_call",
+            method=request.method,
+            path=request.url.path,
+            status=response.status_code,
+            client=request.client.host if request.client else None,
+            authorized=getattr(request.state, "authorized", None),
+        )
+        if response.status_code == 401:
+            logger.warning("SIKKERHED afvist kald uden gyldig API-nøgle: %s %s",
+                           request.method, request.url.path)
+    return response
+
 
 @app.get("/", include_in_schema=False)
-def dashboard() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+def dashboard(request: Request) -> HTMLResponse:
+    """Dashboardet. Åbnes det fra denne maskine, får siden API-nøglen med, så knapperne virker
+    uden opsætning. Fra andre maskiner beder siden selv om nøglen."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    if api_keys.enabled and is_local_request(request):
+        html = html.replace("<head>", f'<head>\n  <meta name="api-key" content="{api_keys.key}">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 # --- Oprindelige endpoints ------------------------------------------------------
@@ -127,7 +161,7 @@ def scenarios() -> dict:
     }
 
 
-@app.post("/api/simulation/start")
+@app.post("/api/simulation/start", dependencies=PROTECTED)
 def start(settings: SimulationSettings = SimulationSettings()) -> dict:
     hotel.speed = settings.speed
     hotel.running = True
@@ -135,21 +169,21 @@ def start(settings: SimulationSettings = SimulationSettings()) -> dict:
     return {"running": True}
 
 
-@app.post("/api/simulation/stop")
+@app.post("/api/simulation/stop", dependencies=PROTECTED)
 def stop() -> dict:
     hotel.running = False
     logger.info("SIMULERING sat på pause")
     return {"running": False}
 
 
-@app.post("/api/simulation/step")
+@app.post("/api/simulation/step", dependencies=PROTECTED)
 def step() -> dict:
     """Kør ét tick (10 simulerede minutter)."""
     hotel.step()
     return {"sim_time": hotel.snapshot()["sim_time"]}
 
 
-@app.post("/api/simulation/reset")
+@app.post("/api/simulation/reset", dependencies=PROTECTED)
 def reset(request: ResetRequest = ResetRequest()) -> dict:
     """Start forfra med nye fiktive data. Værelseslisten læses igen fra data/rooms.json."""
     with hotel.lock:
@@ -165,7 +199,7 @@ def room_detail(number: str) -> dict:
     return hotel.room_detail(number)
 
 
-@app.post("/api/simulation/model")
+@app.post("/api/simulation/model", dependencies=PROTECTED)
 def choose_model(request: ModelRequest) -> dict:
     """Vælg om regler eller beslutningstræ bestemmer handlingerne i simuleringen."""
     hotel.set_decision_model(request.decision_model)
@@ -201,12 +235,16 @@ class ThermostatRequest(BaseModel):
 
 
 def _room_or_404(number: str):
+    try:
+        RoomNumber(number)  # Value object: afviser ugyldige værelsesnumre
+    except ValueError:
+        raise HTTPException(422, f"Ugyldigt værelsesnummer: {number!r}")
     if number not in hotel.rooms:
         raise HTTPException(404, f"Værelse {number} findes ikke")
     return hotel.rooms[number]
 
 
-@app.post("/api/agent/start")
+@app.post("/api/agent/start", dependencies=PROTECTED)
 def agent_start() -> dict:
     """Start agentens automatiske overvågning."""
     with hotel.lock:
@@ -214,7 +252,7 @@ def agent_start() -> dict:
         return hotel.agent.status()
 
 
-@app.post("/api/agent/stop")
+@app.post("/api/agent/stop", dependencies=PROTECTED)
 def agent_stop() -> dict:
     """Stop agentens overvågning (agentens egne pauser ophæves)."""
     with hotel.lock:
@@ -222,7 +260,7 @@ def agent_stop() -> dict:
         return hotel.agent.status()
 
 
-@app.post("/api/agent/settings")
+@app.post("/api/agent/settings", dependencies=PROTECTED)
 def agent_settings(settings: AgentSettings) -> dict:
     with hotel.lock:
         if settings.resume_delay_minutes is not None:
@@ -242,7 +280,7 @@ def agent_events(room: Optional[str] = None, limit: int = 200) -> list:
         return hotel.agent.events_for(room, limit=min(limit, 1000))
 
 
-@app.post("/api/rooms/{number}/window")
+@app.post("/api/rooms/{number}/window", dependencies=PROTECTED)
 def room_window(number: str, request: WindowRequest) -> dict:
     """Simulér at vinduet åbnes eller lukkes. Agenten reagerer selv i næste skridt."""
     _room_or_404(number)
@@ -250,7 +288,7 @@ def room_window(number: str, request: WindowRequest) -> dict:
     return {"room": number, "window": "open" if request.open else "closed"}
 
 
-@app.post("/api/rooms/{number}/window-sensor")
+@app.post("/api/rooms/{number}/window-sensor", dependencies=PROTECTED)
 def room_window_sensor(number: str, request: SensorRequest) -> dict:
     """Simulér fejl på vinduessensoren (eller at den repareres)."""
     _room_or_404(number)
@@ -295,7 +333,7 @@ def room_settings(number: str) -> dict:
     return {"room": number, "settings": room.settings.model_dump(), "limits": settings_limits()}
 
 
-@app.post("/api/rooms/{number}/settings")
+@app.post("/api/rooms/{number}/settings", dependencies=PROTECTED)
 def update_room_settings(number: str, update: RoomSettingsUpdate) -> dict:
     """Ændr et eller flere felter. Hele kombinationen valideres, før noget gemmes.
 
@@ -330,7 +368,7 @@ def models_info() -> dict:
     }
 
 
-@app.post("/api/rooms/{number}/scenario")
+@app.post("/api/rooms/{number}/scenario", dependencies=PROTECTED)
 def room_scenario(number: str, request: ScenarioRequest) -> dict:
     if number not in hotel.rooms:
         raise HTTPException(404, f"Værelse {number} findes ikke")
@@ -340,7 +378,7 @@ def room_scenario(number: str, request: ScenarioRequest) -> dict:
     return {"room": number, "scenario": request.scenario}
 
 
-@app.post("/api/rooms/{number}/scenario/stop")
+@app.post("/api/rooms/{number}/scenario/stop", dependencies=PROTECTED)
 def stop_room_scenario(number: str) -> dict:
     """Stop et scenarie før tid, fx luk vinduet igen."""
     if number not in hotel.rooms:
@@ -349,7 +387,7 @@ def stop_room_scenario(number: str) -> dict:
     return {"room": number, "scenario": None}
 
 
-@app.post("/api/rooms/{number}/occupancy")
+@app.post("/api/rooms/{number}/occupancy", dependencies=PROTECTED)
 def room_occupancy(number: str, request: OccupancyRequest) -> dict:
     if number not in hotel.rooms:
         raise HTTPException(404, f"Værelse {number} findes ikke")
@@ -359,7 +397,7 @@ def room_occupancy(number: str, request: OccupancyRequest) -> dict:
 
 # --- Gæster: check-in, check-out og termostat ----------------------------------------
 
-@app.post("/api/rooms/{number}/check-in")
+@app.post("/api/rooms/{number}/check-in", dependencies=PROTECTED)
 def room_check_in(number: str) -> dict:
     """Ny gæst: værelset bliver Optaget med standardtemperaturen (20 °C)."""
     _room_or_404(number)
@@ -367,7 +405,7 @@ def room_check_in(number: str) -> dict:
     return hotel.guest_info(hotel.rooms[number]) | {"room": number}
 
 
-@app.post("/api/rooms/{number}/check-out")
+@app.post("/api/rooms/{number}/check-out", dependencies=PROTECTED)
 def room_check_out(number: str) -> dict:
     """Check-out: gæstens valg nulstilles, og værelset går i Klargøring mod 20 °C."""
     _room_or_404(number)
@@ -375,7 +413,7 @@ def room_check_out(number: str) -> dict:
     return hotel.guest_info(hotel.rooms[number]) | {"room": number}
 
 
-@app.post("/api/rooms/{number}/thermostat")
+@app.post("/api/rooms/{number}/thermostat", dependencies=PROTECTED)
 def room_thermostat(number: str, request: ThermostatRequest) -> dict:
     """Gæstens termostat i værelsespanelet: 17–23 °C (20 °C ±3 °C). Kun når værelset er optaget."""
     _room_or_404(number)
@@ -394,7 +432,7 @@ def technician_cases() -> list:
                 if a.type == "technician_required" and not a.acknowledged]
 
 
-@app.post("/api/rooms/{number}/technician/resolve")
+@app.post("/api/rooms/{number}/technician/resolve", dependencies=PROTECTED)
 def resolve_technician(number: str) -> dict:
     """Teknikeren afslutter sagen: værelsets åbne alarmer kvitteres, og styringen genoptages."""
     _room_or_404(number)
@@ -402,7 +440,7 @@ def resolve_technician(number: str) -> dict:
     return {"room": number, "acknowledged": count, "locked": hotel.rooms[number].locked}
 
 
-@app.post("/api/weather")
+@app.post("/api/weather", dependencies=PROTECTED)
 def weather(request: ScenarioRequest) -> dict:
     if request.scenario not in WEATHER_SCENARIOS:
         raise HTTPException(422, f"Ukendt vejr-scenarie: {request.scenario}")
@@ -410,7 +448,7 @@ def weather(request: ScenarioRequest) -> dict:
     return {"weather": request.scenario}
 
 
-@app.post("/api/alerts/{alert_id}/acknowledge")
+@app.post("/api/alerts/{alert_id}/acknowledge", dependencies=PROTECTED)
 def acknowledge(alert_id: int) -> dict:
     """Kvittér for en alarm. Når alle et værelses alarmer er kvitteret, genoptages styringen."""
     try:
@@ -426,7 +464,7 @@ def email_status() -> dict:
     return notifier.status()
 
 
-@app.post("/api/email/test")
+@app.post("/api/email/test", dependencies=PROTECTED)
 def email_test() -> dict:
     """Send en testmail for at tjekke opsætningen i .env."""
     try:
@@ -436,11 +474,12 @@ def email_test() -> dict:
     return {"sent": True, "recipients": notifier.settings.recipients}
 
 
-@app.post("/api/tests/run")
+@app.post("/api/tests/run", dependencies=PROTECTED)
 def run_tests() -> dict:
     """Kør projektets automatiske tests (pytest) og returnér resultatet."""
     logger.info("TESTS startet fra dashboardet")
-    proc = subprocess.run(
+    # Fast kommando uden brugerinput og uden shell (derfor nosec)
+    proc = subprocess.run(  # nosec B603
         [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "tests"],
         cwd=ROOT, capture_output=True, text=True, timeout=300,
     )
