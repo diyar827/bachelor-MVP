@@ -188,3 +188,27 @@ button.open-sc { width: 100%; margin: 4px 0 4px; }
 .room .r7.restarting { background: var(--paused); }
 .room .r7.restart_verifying { border-style: dashed; }
 .agent-banner .r7-banner { color: var(--paused); font-weight: 600; }
+
+/* Sager "Kræver tekniker" (R8) øverst i dashboardet */
+.tech-cases { margin: 12px 24px 0; border: 1px solid #eaa5a5; border-left: 5px solid var(--crit);
+  background: #fdf1f1; border-radius: 10px; padding: 10px 14px; }
+.tech-cases.hidden { display: none; }
+.tech-cases h2 { margin: 0 0 8px; font-size: 15px; color: var(--crit); }
+.tech-case { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 8px 0;
+  border-top: 1px solid #f1c9c9; }
+.tech-case:first-of-type { border-top: 0; }
+.tech-case p { margin: 2px 0; font-size: 13px; }
+.tech-case .head { font-weight: 600; }
+.tech-case .actions { grid-row: 1 / span 4; grid-column: 2; display: flex; flex-direction: column; gap: 6px; align-self: start; }
+
+/* Gæstetermostat i værelsespanelet */
+.guest { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+.guest .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.guest .state { font-weight: 600; }
+.guest .state.preparing { color: #8a6d00; }
+.guest .state.standby { color: var(--muted); }
+.thermostat { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; }
+.thermostat strong { font-size: 22px; min-width: 76px; text-align: center; }
+.thermostat button { width: 36px; height: 36px; font-size: 18px; }
+.room.prep { background: #fffbe8; border-color: #ecdca0; }
+.swatch.prep { background: #fffbe8; border: 1px solid #ecdca0; }
