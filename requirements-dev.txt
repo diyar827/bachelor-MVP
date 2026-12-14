@@ -1,0 +1,5 @@
+# Værktøjer til CI og kodekvalitet (bruges ikke af selve prototypen).
+-r requirements-lock.txt
+ruff==0.17.7
+bandit==1.9.4
+pip-audit==2.10.1

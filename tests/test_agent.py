@@ -9,7 +9,7 @@ import pytest
 from app import config
 from app.agent import ESCALATION_MESSAGE
 from app.hotel import Hotel
-from app.notifier import notifier
+from app.infrastructure.email_notifier import notifier
 
 ROOMS = ["101", "102", "201"]
 

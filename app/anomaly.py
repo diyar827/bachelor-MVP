@@ -12,7 +12,7 @@ agentens regel R7 (app/agent.py) står for den videre, afgrænsede afhjælpning.
 from typing import List, Optional
 
 from app import config
-from app.logging_config import get_logger
+from app.infrastructure.log import get_logger
 from app.schemas import AnomalyResult
 
 logger = get_logger()

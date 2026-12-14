@@ -3,7 +3,7 @@
 import time
 
 from app.hotel import Alert, Hotel
-from app.notifier import EmailNotifier, EmailSettings, read_env_file
+from app.infrastructure.email_notifier import EmailNotifier, EmailSettings, read_env_file
 
 
 def make_notifier(max_per_minute=10):
@@ -75,7 +75,7 @@ def test_read_env_file(tmp_path):
 
 def test_hotel_sends_one_mail_per_new_alert(monkeypatch):
     n, sent = make_notifier()
-    monkeypatch.setattr("app.hotel.notifier", n)
+    monkeypatch.setattr("app.infrastructure.event_handlers.notifier", n)
     h = Hotel(["101", "102"])
     for _ in range(6):
         h.step()

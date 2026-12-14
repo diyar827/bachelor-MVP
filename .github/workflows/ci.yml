@@ -1,0 +1,75 @@
+# CI: kører ved hvert push og hver pull request.
+# Fejler et trin, bliver PR'en markeret med rødt, så fejl opdages, før de flettes ind.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Mindste rettigheder: workflowet må kun læse koden
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - run: pip install -r requirements-lock.txt
+      - run: python -m pytest -q -p no:cacheprovider
+
+  lint:
+    name: Kodekvalitet (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.17.7
+      - run: ruff check app tests start.py
+
+  security:
+    name: Sikkerhed (Bandit + pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install bandit==1.9.4 pip-audit==2.10.1
+      # Statisk analyse af koden for typiske sikkerhedsfejl
+      - run: bandit -c pyproject.toml -r app start.py
+      # Kendte sårbarheder i de låste afhængigheder
+      - run: pip-audit -r requirements-lock.txt
+
+  docker:
+    name: Docker-image kan bygges (valgfri)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t hotel-temp .
