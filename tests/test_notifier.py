@@ -88,7 +88,7 @@ def test_hotel_sends_one_mail_per_new_alert(monkeypatch):
 
 
 def test_gmail_app_password_spaces_are_removed(monkeypatch, tmp_path):
-    import app.notifier as notifier_module
+    import app.infrastructure.email_notifier as notifier_module
     env = tmp_path / ".env"
     env.write_text("SMTP_PASSWORD=abcd efgh ijkl mnop\n", encoding="utf-8")
     monkeypatch.setattr(notifier_module, "read_env_file", lambda: read_env_file(env))
@@ -128,7 +128,7 @@ def smtp_settings(port=587, password="hemmelig"):
 
 
 def test_smtp_send_uses_starttls_on_587(monkeypatch):
-    import app.notifier as notifier_module
+    import app.infrastructure.email_notifier as notifier_module
     FakeSMTP.instances.clear()
     monkeypatch.setattr(notifier_module.smtplib, "SMTP", FakeSMTP)
     n = EmailNotifier(smtp_settings(587))
@@ -137,7 +137,7 @@ def test_smtp_send_uses_starttls_on_587(monkeypatch):
 
 
 def test_smtp_send_uses_ssl_on_465(monkeypatch):
-    import app.notifier as notifier_module
+    import app.infrastructure.email_notifier as notifier_module
     FakeSMTP.instances.clear()
     monkeypatch.setattr(notifier_module.smtplib, "SMTP_SSL", FakeSMTP)
     n = EmailNotifier(smtp_settings(465))
@@ -147,7 +147,7 @@ def test_smtp_send_uses_ssl_on_465(monkeypatch):
 
 def test_login_error_gets_helpful_message(monkeypatch):
     import pytest
-    import app.notifier as notifier_module
+    import app.infrastructure.email_notifier as notifier_module
     monkeypatch.setattr(notifier_module.smtplib, "SMTP", FakeSMTP)
     n = EmailNotifier(smtp_settings(587, password="forkert"))
     with pytest.raises(RuntimeError, match="app-adgangskode"):
