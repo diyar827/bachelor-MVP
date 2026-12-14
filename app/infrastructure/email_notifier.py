@@ -19,10 +19,10 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional
 
-from app.logging_config import get_logger
+from app.infrastructure.log import get_logger
 
 logger = get_logger()
-ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
 def read_env_file(path: Path = ENV_FILE) -> Dict[str, str]:
