@@ -8,7 +8,7 @@ ROOMS = ["101", "102", "201", "202"]
 
 def new_hotel():
     h = Hotel(ROOMS, season="vinter")
-    for _ in range(6):  # Lad værelserne falde til ro
+    for _ in range(6):
         h.step()
     return h
 
@@ -25,7 +25,6 @@ def test_normal_operation_gives_no_alerts():
         h.step()
     assert h.alerts == []
     for room in h.rooms.values():
-        # Både optagne og ledige (standby) værelser sigter efter 20 °C inden for 17–23 °C
         assert abs(room.reading - room.recommended) < 2
         assert 17.0 <= room.recommended <= 23.0
 
@@ -62,7 +61,7 @@ def test_acknowledging_alerts_unlocks_room():
     h = new_hotel()
     h.start_room_scenario("101", "sensor_fault")
     h.step()
-    for _ in range(4):  # Fejlen forsvinder igen
+    for _ in range(4):
         h.step()
     for alert in list(h.alerts):
         if alert.room == "101":
@@ -118,4 +117,4 @@ def test_closing_window_heats_room_again():
     for _ in range(8):
         h.step()
     assert h.rooms["201"].ac_status == "on"
-    assert h.rooms["201"].true_temp > before  # Vinduet er lukket, og der varmes op igen
+    assert h.rooms["201"].true_temp > before

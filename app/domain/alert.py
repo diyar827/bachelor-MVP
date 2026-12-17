@@ -1,8 +1,4 @@
-"""Entiteten Alert: en alarm eller en sag "Kræver tekniker" (R8).
-
-En entitet har en identitet (id), der er den samme hele dens levetid, også når
-tilstanden ændres (fx når der kvitteres for alarmen).
-"""
+"""Entiteten Alert: en alarm eller en sag "Kræver tekniker" (R8)."""
 
 from dataclasses import dataclass
 from typing import Optional
@@ -25,7 +21,6 @@ class Alert:
     severity: str
     message: str
     acknowledged: bool = False
-    # Kun for sager "Kræver tekniker" (R8):
     cause: Optional[str] = None       # Årsag
     attempted: Optional[str] = None   # Hvad automatikken har forsøgt
     suggestion: Optional[str] = None  # Forslag til teknikeren

@@ -1,12 +1,4 @@
-"""Sender en e-mail, hver gang der opstår en ny alarm.
-
-Opsætningen læses fra filen .env (se .env.example) eller fra miljøvariabler.
-Er mailen ikke sat op, logges alarmerne blot, og prototypen kører videre som normalt.
-
-Mails sendes i en baggrundstråd, så simuleringen ikke venter på mailserveren.
-For at undgå spam sendes én mail pr. ny alarm (samme alarm gentages ikke, før den er
-kvitteret), og der sendes højst ALERT_EMAIL_MAX_PER_MINUTE mails pr. minut.
-"""
+"""Sender en e-mail, hver gang der opstår en ny alarm."""
 
 import os
 import queue
@@ -69,7 +61,6 @@ class EmailSettings:
             sender=values.get("ALERT_EMAIL_FROM", "") or values.get("SMTP_USER", ""),
             recipients=recipients,
             max_per_minute=int(values.get("ALERT_EMAIL_MAX_PER_MINUTE", "10") or 10),
-            # Bruges af testene, så de aldrig sender rigtige mails
             disabled=values.get("ALERT_EMAIL_DISABLED", "") == "1",
         )
 

@@ -1,6 +1,4 @@
 // Systemcenter for ét værelse: højrekliksmenu + modal med faner.
-// Holdt adskilt fra dashboardets øvrige visning (app.js). Bruger de samme API-endpoints.
-// ALT ER SIMULERET: ændringer påvirker kun simuleringen, ikke et rigtigt anlæg.
 
 (() => {
   const menu = document.getElementById("scMenu");
@@ -29,13 +27,13 @@
   };
 
   let roomNumber = null;
-  let room = null;        // Seneste data fra /api/rooms/{n}
-  let saved = null;       // Gemte indstillinger
-  let draft = null;       // Indstillinger, mens brugeren redigerer
+  let room = null;
+  let saved = null;
+  let draft = null;
   let limits = null;
   let tab = "status";
   let timer = null;
-  let message = null;     // { kind: "ok" | "error", text, errors }
+  let message = null;
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -78,7 +76,7 @@
   document.addEventListener("contextmenu", (e) => {
     const tile = e.target.closest("#floors [data-room]");
     if (!tile) return;
-    e.preventDefault(); // Ingen browser-standardmenu
+    e.preventDefault();
     showMenu(tile.dataset.room, e.clientX, e.clientY);
   });
 
@@ -110,7 +108,6 @@
     if (opener) open(opener.dataset.openSystemCenter);
   });
 
-  // Tastatur på et værelse: S åbner systemcenteret, menu-tasten / Shift+F10 åbner menuen
   document.addEventListener("keydown", (e) => {
     const tile = e.target.closest && e.target.closest("#floors [data-room]");
     if (tile && (e.key === "s" || e.key === "S")) {
@@ -154,7 +151,6 @@
     if (!roomNumber) return;
     try {
       room = await call(`/api/rooms/${enc(roomNumber)}`);
-      // Tegn ikke om, mens brugeren skriver i et felt (så teksten ikke forsvinder)
       const a = document.activeElement;
       if (a && a.tagName === "INPUT" && modal.contains(a) && !modal.classList.contains("hidden")) return;
       render();
@@ -168,7 +164,6 @@
   }
 
   function render() {
-    // Bevar fokus og markering i formularen, når vi tegner igen
     const active = document.activeElement;
     const activeId = active && modal.contains(active) ? active.id : null;
     const scrollTop = modal.querySelector(".sc-body")?.scrollTop || 0;
@@ -216,7 +211,6 @@
     if (body) body.scrollTop = scrollTop;
   }
 
-  // "standby" dækker også "hold temperaturen". I et booket værelse kaldes det komfort.
   function modeInfo() {
     if (room.climate_mode === "standby" && room.room_status === "Komfort") return ["Komfort (holder)", "standby"];
     return MODE[room.climate_mode] || MODE.off;
@@ -306,7 +300,7 @@
         <circle class="m" cx="${x + 15}" cy="58" r="7" /><text class="mt" x="${x + 15}" y="61" text-anchor="middle">M</text>
         <text class="pct" x="${x}" y="16" text-anchor="middle">${pct} %</text>
       </g>`;
-    const win = room.window; // open, closed, fault
+    const win = room.window;
     return `
       <svg class="sc-schematic" viewBox="0 0 640 410" role="img"
            aria-label="Værelsesskema: ventilation, ventiler, vindue og badeværelse">
@@ -387,12 +381,11 @@
   }
 
   function modeChart(title, c) {
-    // Faste x-positioner (som i et CTS-billede), så tallene altid kan læses
     const X = { sh: 70, h: 125, c: 235, sc: 290 };
     const base = 138;
     const pts = c.cool ? [[c.heat[0], X.sh], [c.heat[1], X.h], [c.cool[0], X.c], [c.cool[1], X.sc]]
       : [[c.heat[0], X.sh], [c.heat[1], X.h], [c.heat[1] + 3, 200]];
-    const xOf = (t) => { // stykkevis lineær placering af en temperatur
+    const xOf = (t) => {
       if (t <= pts[0][0]) return Math.max(20, pts[0][1] - (pts[0][0] - t) * 12);
       for (let i = 1; i < pts.length; i++) {
         if (t <= pts[i][0]) {
@@ -573,7 +566,6 @@
     const lo = 12, hi = 32, W = 640, H = 120, pad = 24;
     const x = (t) => pad + ((Math.min(hi, Math.max(lo, t)) - lo) / (hi - lo)) * (W - 2 * pad);
     const band = (a, b, cls) => `<rect class="${cls}" x="${x(a)}" y="44" width="${Math.max(0, x(b) - x(a))}" height="18" />`;
-    // anchor: "end" = tekst til venstre for stregen, "start" = til højre (undgår overlap)
     const mark = (t, label, cls, row, anchor = "middle") => {
       const y = row === 0 ? 38 : 82;
       const tx = anchor === "end" ? x(t) - 3 : anchor === "start" ? x(t) + 3 : x(t);
@@ -677,7 +669,7 @@
   }
 
   modal.addEventListener("click", (e) => {
-    if (e.target === modal) close(); // Klik uden for boksen lukker
+    if (e.target === modal) close();
   });
 
   window.SystemCenter = { open, close };

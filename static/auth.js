@@ -1,6 +1,4 @@
 // Sender API-nøglen (header X-API-Key) med på alle kald, der ændrer noget.
-// Åbnes dashboardet på samme maskine som serveren, står nøglen i <meta name="api-key">.
-// Ellers spørges der én gang, og nøglen huskes i fanen (sessionStorage).
 (function () {
   const meta = document.querySelector('meta[name="api-key"]');
   const STORE = "hotel-api-key";

@@ -1,7 +1,4 @@
-"""Forbinder domæne-events med infrastrukturen (mail og audit-log).
-
-Domænet (app/hotel.py) udgiver events. Her bestemmes, hvad der sker bagefter.
-"""
+"""Forbinder domæne-events med infrastrukturen (mail og audit-log)."""
 
 from app.domain.events import AlertAcknowledged, AlertRaised, EventBus, TechnicianCaseOpened
 from app.infrastructure.audit import audit_log

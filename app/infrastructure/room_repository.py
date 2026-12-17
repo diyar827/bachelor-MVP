@@ -1,7 +1,4 @@
-"""Repository for værelser: i hukommelsen, med værelsesnumre fra data/rooms.json.
-
-Implementerer grænsefladerne RoomRepository og RoomCatalog fra app/domain/repository.py.
-"""
+"""Repository for værelser: i hukommelsen, med værelsesnumre fra data/rooms.json."""
 
 import json
 from pathlib import Path
@@ -28,11 +25,7 @@ class JsonRoomCatalog:
 
 
 class InMemoryRoomRepository(dict):
-    """Værelser i hukommelsen, slået op på nummer.
-
-    Den er også en almindelig dict (nummer -> Room), så eksisterende kode som
-    `hotel.rooms["101"]` virker uændret.
-    """
+    """Værelser i hukommelsen, slået op på nummer."""
 
     def get(self, number: str, default: Optional[Room] = None) -> Optional[Room]:  # type: ignore[override]
         return super().get(number, default)

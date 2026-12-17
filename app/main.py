@@ -1,12 +1,6 @@
-"""REST API og web-dashboard (FastAPI).
-
-Start:      python3 start.py      (eller: uvicorn app.main:app --reload)
-Dashboard:  http://127.0.0.1:8000
-Swagger:    http://127.0.0.1:8000/docs
-"""
+"""REST API og web-dashboard (FastAPI)."""
 
 import asyncio
-# subprocess kører kun den faste pytest-kommando i run_tests (ingen brugerinput)
 import subprocess  # nosec B404
 import sys
 from contextlib import asynccontextmanager
@@ -90,8 +84,7 @@ async def security_and_audit(request: Request, call_next):
 
 @app.get("/", include_in_schema=False)
 def dashboard(request: Request) -> HTMLResponse:
-    """Dashboardet. Åbnes det fra denne maskine, får siden API-nøglen med, så knapperne virker
-    uden opsætning. Fra andre maskiner beder siden selv om nøglen."""
+    """Dashboardet."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     if api_keys.enabled and is_local_request(request):
         html = html.replace("<head>", f'<head>\n  <meta name="api-key" content="{api_keys.key}">', 1)
@@ -236,7 +229,7 @@ class ThermostatRequest(BaseModel):
 
 def _room_or_404(number: str):
     try:
-        RoomNumber(number)  # Value object: afviser ugyldige værelsesnumre
+        RoomNumber(number)
     except ValueError:
         raise HTTPException(422, f"Ugyldigt værelsesnummer: {number!r}")
     if number not in hotel.rooms:
@@ -335,10 +328,7 @@ def room_settings(number: str) -> dict:
 
 @app.post("/api/rooms/{number}/settings", dependencies=PROTECTED)
 def update_room_settings(number: str, update: RoomSettingsUpdate) -> dict:
-    """Ændr et eller flere felter. Hele kombinationen valideres, før noget gemmes.
-
-    Ændringen påvirker KUN simuleringen – der sendes intet til et rigtigt anlæg.
-    """
+    """Ændr et eller flere felter. Hele kombinationen valideres, før noget gemmes."""
     _room_or_404(number)
     try:
         saved = hotel.update_settings(number, update)
@@ -478,7 +468,6 @@ def email_test() -> dict:
 def run_tests() -> dict:
     """Kør projektets automatiske tests (pytest) og returnér resultatet."""
     logger.info("TESTS startet fra dashboardet")
-    # Fast kommando uden brugerinput og uden shell (derfor nosec)
     proc = subprocess.run(  # nosec B603
         [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "tests"],
         cwd=ROOT, capture_output=True, text=True, timeout=300,

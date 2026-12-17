@@ -1,19 +1,4 @@
-"""Beslutningstræ, der vælger en HANDLING (heat, cool, maintain eller off).
-
-PROTOTYPE – IKKE EN PRODUKTIONSKLAR AI-MODEL.
-
-Forskellen på de to ML-modeller i prototypen:
-- Lineær regression (ml_model.py) forudsiger et TAL: den anbefalede temperatur.
-- Beslutningstræet (denne fil) forudsiger en KATEGORI: hvad anlægget skal gøre.
-  Et træ er let at forklare, fordi hver beslutning er en række ja/nej-spørgsmål,
-  fx "Er vinduet åbent? Ja → sluk anlægget".
-
-Træet trænes på et syntetisk datasæt, der efterligner "historiske beslutninger" fra
-en erfaren driftsleder. Ud over de almindelige regler sparer driftslederen strøm:
-- Vinduet er åbent → sluk varme/køling.
-- Værelset er ledigt om natten og ikke for koldt → sluk.
-Træet skal selv lære disse mønstre ud fra data; de er ikke skrevet ind i træet.
-"""
+"""Beslutningstræ, der vælger en HANDLING (heat, cool, maintain eller off)."""
 
 from typing import List, Optional, Tuple
 
@@ -23,12 +8,12 @@ from sklearn.tree import DecisionTreeClassifier, export_text
 from app import config
 
 FEATURES = [
-    "temperaturforskel",   # rumtemperatur minus anbefalet temperatur (°C)
-    "udetemperatur",       # °C
-    "prognose_aendring",   # forventet minus aktuel udetemperatur (°C)
-    "time",                # 0-23
-    "optaget",             # 1 = ja, 0 = nej
-    "vindue_aabent",       # 1 = ja, 0 = nej
+    "temperaturforskel",
+    "udetemperatur",
+    "prognose_aendring",
+    "time",
+    "optaget",
+    "vindue_aabent",
 ]
 FEATURE_LABELS = {
     "temperaturforskel": "Temperaturforskel",
@@ -72,7 +57,6 @@ def generate_synthetic_data(n: int = 3000, seed: int = 7, noise: float = 0.02):
         expert_label(d, t, int(h), bool(o), bool(w))
         for d, t, h, o, w in zip(diff, trend, hour, occupied, window)
     ])
-    # Lidt støj: virkelige data er aldrig helt konsekvente
     flip = rng.random(n) < noise
     labels[flip] = rng.choice(["heat", "cool", "maintain", "off"], flip.sum())
     X = np.column_stack([diff, outdoor, trend, hour, occupied, window]).astype(float)
@@ -82,7 +66,6 @@ def generate_synthetic_data(n: int = 3000, seed: int = 7, noise: float = 0.02):
 class DecisionTreeModel:
     def __init__(self, max_depth: int = 6) -> None:
         X, y = generate_synthetic_data()
-        # ccp_alpha beskærer små, støjede grene væk, så træet er let at læse
         self.model = DecisionTreeClassifier(
             max_depth=max_depth, min_samples_leaf=10, ccp_alpha=0.002, random_state=0
         )
@@ -109,7 +92,7 @@ class DecisionTreeModel:
         steps = []
         for node in nodes:
             if tree.children_left[node] == tree.children_right[node]:
-                continue  # Blad
+                continue
             name = FEATURES[tree.feature[node]]
             threshold = tree.threshold[node]
             value = sample[0, tree.feature[node]]

@@ -1,8 +1,4 @@
-"""Tests af højrekliksmenuen og systemcenteret i browseren.
-
-Den statiske test kører altid. Browsertesten kræver Playwright og en Chromium-browser;
-mangler de, springes den over (den er ikke nødvendig for at køre prototypen).
-"""
+"""Tests af højrekliksmenuen og systemcenteret i browseren."""
 
 import os
 import socket
@@ -19,13 +15,11 @@ def test_context_menu_is_wired_up_statically():
     js = (STATIC / "system-center.js").read_text(encoding="utf-8")
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert 'addEventListener("contextmenu"' in js
-    assert "e.preventDefault(); // Ingen browser-standardmenu" in js
+    assert "e.preventDefault();" in js
     assert "Åbn systemcenter" in js
     assert 'id="scMenu"' in html and 'role="menu"' in html
     assert 'id="scModal"' in html and 'role="dialog"' in html
-    # systemcenteret skal indlæses efter dashboardet og holdes i sin egen fil
     assert html.index("/static/app.js") < html.index("/static/system-center.js")
-    # Værelsesskemaet på Status-fanen
     for name in ["function schematic", "function modeChart", "Booking status", "Værelse status"]:
         assert name in js
 
@@ -62,7 +56,6 @@ def page(server_url):
     except Exception as exc:  # pragma: no cover
         pytest.skip(f"Playwright kunne ikke starte: {exc}")
     browser = None
-    # Playwrights egen browser først, ellers en installeret Chrome/Chromium.
     candidates = [None, os.environ.get("CHROME_PATH"), "/usr/bin/google-chrome",
                   "/usr/bin/chromium", "/opt/pw-browsers/chromium",
                   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
