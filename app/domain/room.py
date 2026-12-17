@@ -1,13 +1,4 @@
-"""Entiteten Room: et hotelværelse.
-
-Værelset identificeres ved sit nummer. Det samler værelsets tilstand (måling, mål,
-handling, belægning, vindue, agentens tilstand) og de regler, der kun handler om
-værelset selv (fx occupancy_state og ac_status).
-
-Bemærk (prototype): fordi værelserne er simulerede, bærer entiteten også simuleringens
-"rigtige" temperatur (true_temp) og en fiktiv profil (from_number). I et rigtigt
-system ville de komme fra sensorer og et PMS-system i infrastrukturlaget.
-"""
+"""Entiteten Room: et hotelværelse."""
 
 import hashlib
 import random
@@ -48,8 +39,6 @@ class Room:
     models: Optional[dict] = None  # Hvad hver model foreslog ved seneste beslutning
     window_open: bool = False          # Om vinduet RENT FYSISK er åbent (simuleret)
     window_sensor_fault: bool = False  # Simuleret fejl: sensoren melder ingen gyldig værdi
-    # normal, paused_window_open, waiting_to_resume (vindue) eller
-    # restart_mitigating, restarting, restart_verifying (R7: svingninger)
     agent_state: str = "normal"
     agent_last: Optional[dict] = None  # Agentens seneste hændelse for dette værelse
     settings: Optional[RoomSettings] = None  # Systemcenterets indstillinger
@@ -104,11 +93,9 @@ class Room:
         rng = random.Random(seed)  # nosec B311
         digits = "".join(c for c in number if c.isdigit())
         floor = int(digits[:-2]) if len(digits) >= 3 else 1
-        # Tidligere fik hvert værelse et tilfældigt mål på 21-23 °C. Nu har alle 20 °C som
-        # standard. Trækket beholdes, så resten af profilen (sol, isolering, belægning) er uændret.
         rng.choice([21.0, 21.5, 22.0, 22.5, 23.0])
         target = config.DEFAULT_TARGET_TEMPERATURE
-        start = round(target + rng.uniform(-1.5, 1.5), 1)  # Starttemperaturen varierer stadig lidt
+        start = round(target + rng.uniform(-1.5, 1.5), 1)
         return cls(
             number=number,
             floor=floor,

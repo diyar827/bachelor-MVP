@@ -1,8 +1,4 @@
-"""Arkitekturtest (DDD): domænelaget må ikke afhænge af web, mail, filer eller infrastruktur.
-
-Testen læser importerne i domænets moduler og fejler, hvis nogen importerer noget
-"forbudt". Så holdes lagdelingen, også når koden ændres senere.
-"""
+"""Arkitekturtest (DDD): domænelaget må ikke afhænge af web, mail, filer eller infrastruktur."""
 
 import ast
 from pathlib import Path

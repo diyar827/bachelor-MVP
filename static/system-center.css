@@ -1,4 +1,4 @@
-/* Systemcenter: højrekliksmenu og modal. Adskilt fra dashboardets øvrige CSS. */
+/* Systemcenter: højrekliksmenu og modal */
 
 .sc-menu {
   position: fixed; z-index: 60; min-width: 220px; background: #fff; border: 1px solid var(--line);

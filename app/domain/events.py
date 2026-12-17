@@ -1,9 +1,4 @@
-"""Domæne-events: "noget vigtigt er sket" i domænet.
-
-Domænet (Hotel) udgiver events, og infrastrukturen (mail, audit-log) lytter på dem.
-Så ved domænet ikke, at der findes mail eller logfiler: det gør det nemt at teste
-og at skifte infrastrukturen ud.
-"""
+"""Domæne-events: "noget vigtigt er sket" i domænet."""
 
 from collections import defaultdict
 from dataclasses import dataclass

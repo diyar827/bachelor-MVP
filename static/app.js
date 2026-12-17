@@ -35,7 +35,7 @@ let state = null;
 let scenarios = { room: {}, weather: {} };
 let selected = null;
 let detail = null;
-let detailLogOpen = false; // "Tidligere hændelser" forbliver åben mellem opdateringer
+let detailLogOpen = false;
 let detailLogRoom = null;
 
 const $ = (id) => document.getElementById(id);
@@ -143,7 +143,6 @@ const VIEW_FILTERS = {
 };
 
 function renderRooms() {
-  // Bevar tastaturfokus på det samme værelse, selv om listen tegnes igen hvert sekund
   const focused = document.activeElement && document.activeElement.closest
     ? document.activeElement.closest("#floors [data-room]") : null;
   const focusedRoom = focused ? focused.dataset.room : null;
@@ -217,11 +216,6 @@ function renderModels(r) {
     </div>`;
 }
 
-// Dashboardet tegnes forfra hvert sekund. Uden hjælp herunder springer en
-// scrollbar liste tilbage til toppen ved hver opdatering. preserveScroll
-// husker det første synlige element og dets placering, kører render-funktionen
-// og scroller derefter, så det samme element står samme sted igen. Står
-// brugeren helt øverst (nyeste hændelser), bliver listen stående øverst.
 function preserveScroll(findScroller, renderFn) {
   const before = findScroller();
   let anchor = null;
@@ -241,7 +235,6 @@ function preserveScroll(findScroller, renderFn) {
   }
 }
 
-// Sætter kun innerHTML, når indholdet faktisk har ændret sig, og bevarer scroll.
 function setHtmlKeepScroll(el, html, findScroller) {
   if (el._lastHtml === html) return;
   preserveScroll(findScroller, () => { el.innerHTML = html; });
@@ -296,7 +289,7 @@ function renderAgent() {
   if (document.activeElement !== $("agentDelay")) $("agentDelay").value = String(a.resume_delay_minutes);
   $("randomWindows").checked = state.random_windows;
   const guests = $("randomGuests");
-  guests.disabled = !("random_guests" in state);  // Ældre server uden tilfældige gæster
+  guests.disabled = !("random_guests" in state);
   guests.checked = !!state.random_guests;
   const latest = a.events.find((e) => e.level === "action") || a.events[0];
   const r7Rooms = state.rooms.filter((r) => R7_STATES.includes(r.agent_state));
@@ -404,7 +397,6 @@ function renderGuestSection(r) {
 }
 
 // --- Sager "Kræver tekniker" (R8) øverst ------------------------------------------------
-// Bygges ud fra alarmerne i /api/state, så dashboardet ikke laver ekstra kald.
 
 function openCases() {
   return (state.alerts || []).filter((a) => a.type === "technician_required" && !a.acknowledged);
@@ -482,8 +474,6 @@ function renderAlerts() {
     </div>`).join(""); });
 }
 
-// Hver del tegnes for sig: fejler én del (fx hvis server og app.js er lidt ude af takt),
-// opdateres resten af dashboardet stadig live.
 function render() {
   const parts = [
     renderHeader,
@@ -531,7 +521,7 @@ document.querySelectorAll("[data-weather]").forEach((b) => {
 });
 
 document.addEventListener("click", (e) => {
-  if (e.target.closest("[data-open-system-center], #scModal, #scMenu")) return;  // systemcenteret
+  if (e.target.closest("[data-open-system-center], #scModal, #scMenu")) return;
   const resolve = e.target.closest("[data-resolve]");
   if (resolve) {
     api(`/api/rooms/${encodeURIComponent(resolve.dataset.resolve)}/technician/resolve`, {}).then(refresh, console.error);
@@ -630,7 +620,6 @@ $("closeTests").onclick = () => $("testDialog").classList.add("hidden");
   setInterval(refresh, 1000);
 })();
 
-// Systemcenteret (static/system-center.js) kan bede dashboardet om at opdatere og vælge et værelse
 window.dashboard = {
   refresh,
   select(number) { selected = number; refresh(); },
