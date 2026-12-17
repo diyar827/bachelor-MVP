@@ -1,22 +1,4 @@
-"""Sikkerhed for REST-API'et: API-nøgle og sikkerheds-headere.
-
-API-nøgle
----------
-Alle endpoints, der ÆNDRER noget (POST under /api/...), kræver headeren `X-API-Key`.
-Læse-endpoints (GET), /health, /docs og de to beregnings-endpoints
-(/temperature/recommendation og /temperature/anomaly), der ikke ændrer noget, er åbne.
-
-Nøglen sættes i .env (API_KEY=...) eller som miljøvariabel. `python3 start.py` laver
-selv en tilfældig nøgle i .env første gang, så det virker lokalt uden opsætning:
-dashboardet får nøglen automatisk, når det åbnes fra samme maskine (127.0.0.1/localhost).
-Åbnes dashboardet fra en anden maskine, beder det om nøglen.
-
-Er der ingen nøgle (API_KEY tom), er kontrollen slået fra, og der skrives en advarsel
-i loggen. Det er kun beregnet til lokal udvikling og tests. Sæt REQUIRE_API_KEY=1
-(gøres i Dockerfile) for at nægte at starte uden nøgle.
-
-Nøglen sammenlignes i konstant tid (secrets.compare_digest) og skrives aldrig i logs.
-"""
+"""Sikkerhed for REST-API'et: API-nøgle og sikkerheds-headere."""
 
 import os
 import secrets
@@ -83,10 +65,6 @@ def require_api_key(request: Request, key: Optional[str] = Security(api_key_head
 
 
 def is_local_request(request: Request) -> bool:
-    """Kommer kaldet fra denne maskine, og er adressen en lokal adresse?
-
-    Begge dele tjekkes: Host-headeren beskytter mod "DNS rebinding", hvor en fremmed
-    hjemmeside får browseren til at kalde 127.0.0.1 under sit eget domænenavn.
-    """
+    """Kommer kaldet fra denne maskine, og er adressen en lokal adresse?"""
     client = request.client.host if request.client else ""
     return client in LOCAL_HOSTS and (request.url.hostname or "") in LOCAL_HOSTS

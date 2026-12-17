@@ -7,10 +7,7 @@ from app.schemas import Simulation
 
 
 def simulate(room: float, target: float, max_steps: int = 10) -> Simulation:
-    """Simulér hvordan temperaturen bevæger sig mod target, maks. ét step ad gangen.
-
-    Hvert step ændrer temperaturen højst MAX_ADJUSTMENT_PER_STEP °C.
-    """
+    """Simulér hvordan temperaturen bevæger sig mod target, maks. ét step ad gangen."""
     limit = config.MAX_ADJUSTMENT_PER_STEP
     steps: List[float] = [round(room, 1)]
     current = room

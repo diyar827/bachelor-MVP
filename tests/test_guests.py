@@ -1,5 +1,4 @@
-"""Tests af gæstetermostat, standardtemperatur, de tre tilstande, automatikkens grænse
-(17–23 °C), regel R8 "Kræver tekniker" og tilfældige gæster."""
+"""Tests af gæstetermostat, standardtemperatur, de tre tilstande, automatikkens grænse (17–23 °C), regel R8 "Kræver tekniker" og tilfældige gæster."""
 
 import random
 
@@ -36,7 +35,6 @@ def test_all_rooms_have_20_degrees_as_standard_and_start_varies_a_little():
 
 
 def test_room_profile_randomness_is_unchanged():
-    # Sol (verdenshjørne), isolering og belægning trækkes stadig på samme måde
     a, b = Room.from_number("214"), Room.from_number("214")
     assert (a.orientation, a.insulation, a.occupied) == (b.orientation, b.insulation, b.occupied)
     assert len({Room.from_number(str(n)).orientation for n in range(101, 141)}) == 4
@@ -60,7 +58,7 @@ def test_guest_setpoint_reaches_the_room():
     for _ in range(36):
         h.step()
     room = h.rooms["101"]
-    assert room.recommended >= 22.0  # Tidligere låst til 21,5 °C (20 + 1,5)
+    assert room.recommended >= 22.0
     assert abs(room.reading - room.recommended) < 1.2
 
 
@@ -95,7 +93,7 @@ def test_check_out_resets_guest_and_ramps_at_most_half_a_degree_per_hour():
     per_tick = config.PREP_RATE_PER_HOUR / 6
     assert all(abs(b - a) <= per_tick + 0.01 for a, b in zip(targets, targets[1:]))
     hours = (len(targets) - 1) / 6
-    assert 5.5 <= hours <= 6.2  # Ca. 6 timer fra 23 °C
+    assert 5.5 <= hours <= 6.2
     assert room.occupancy_state == "standby" and room.target == 20.0
 
 
@@ -118,7 +116,7 @@ def test_standby_room_aims_for_20_degrees():
         h.step()
     assert room.occupancy_state == "standby"
     assert room.target == 20.0
-    assert 19.0 <= room.reading <= 21.0  # Ikke længere et bånd på 18-26,5 °C
+    assert 19.0 <= room.reading <= 21.0
 
 
 # --- 3) Automatikkens grænse 17–23 °C -------------------------------------------------
@@ -140,7 +138,6 @@ def test_ml_and_rules_never_recommend_outside_17_to_23():
 
 
 def test_guest_choice_plus_ml_correction_stays_within_limits():
-    # Hele hotellet et døgn med gæster, der vælger yderpunkterne 17 og 23 °C
     h = Hotel(ROOMS, season="sommer", random_guests=True)
     for number in ROOMS:
         h.check_in(number)
@@ -187,7 +184,6 @@ def test_r8_room_cannot_be_held_within_limits_requires_technician(monkeypatch):
 
 
 def test_r8_not_triggered_while_room_recovers_quickly():
-    # Fx efter et åbent vindue: temperaturen er lav, men stiger hurtigt nok
     h = new_hotel()
     room = h.rooms["102"]
     room.true_temp, room.history = 13.0, [13.0]
@@ -206,8 +202,8 @@ def test_manual_review_situations_also_create_one_case(monkeypatch):
     case = h.open_technician_case("101")
     assert h.rooms["101"].locked and case
     assert "følere" in case.suggestion or "føleren" in case.suggestion
-    assert [a.type for a in sent] == [TECHNICIAN_ALERT]  # Én mail, ikke én pr. alarm
-    assert any(a.type == "sudden_change" for a in h.alerts)  # Den udløsende alarm vises stadig
+    assert [a.type for a in sent] == [TECHNICIAN_ALERT]
+    assert any(a.type == "sudden_change" for a in h.alerts)
 
 
 def test_only_one_open_case_per_room():

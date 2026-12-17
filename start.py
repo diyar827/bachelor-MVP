@@ -1,16 +1,8 @@
-"""Start prototypen med én kommando:
-
-    python3 start.py
-
-Første gang opretter scriptet et virtuelt miljø (.venv) og installerer pakkerne.
-Derefter startes serveren, og dashboardet åbnes i browseren.
-Stop serveren med Ctrl+C.
-"""
+"""Start prototypen med én kommando: python3 start.py (opretter .venv, installerer pakker og åbner dashboardet)."""
 
 import hashlib
 import os
 import secrets
-# subprocess kører kun faste kommandoer (pip, uvicorn) uden brugerinput
 import subprocess  # nosec B404
 import sys
 import threading
@@ -56,11 +48,7 @@ def ensure_env_file() -> None:
 
 
 def ensure_api_key(env: Path) -> None:
-    """Giv API'et en tilfældig nøgle i .env, hvis der ikke er én (beskytter ændrende kald).
-
-    Dashboardet får nøglen automatisk, når det åbnes på denne maskine, så der skal
-    ikke gøres noget ekstra.
-    """
+    """Giv API'et en tilfældig nøgle i .env, hvis der ikke er én (beskytter ændrende kald)."""
     lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
     if any(line.startswith("API_KEY=") and line.split("=", 1)[1].strip() for line in lines):
         return

@@ -156,7 +156,7 @@ def test_close_window_and_email_endpoints(client):
     assert client.post("/api/rooms/9999/scenario/stop").status_code == 404
     status = client.get("/api/email/status")
     assert status.status_code == 200
-    assert status.json()["configured"] is False  # Testene kører altid uden mail
+    assert status.json()["configured"] is False
     assert client.post("/api/email/test").status_code == 400
 
 

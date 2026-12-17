@@ -1,18 +1,4 @@
-"""Audit-log: én JSON-linje pr. vigtig hændelse i logs/audit.jsonl.
-
-Hvad der logges:
-- alarmer og sager "Kræver tekniker" (fra domæne-events)
-- kvitteringer for alarmer
-- alle kald til API'et, der ændrer noget (metode, sti, statuskode, klient og om
-  API-nøglen blev godkendt), også afviste kald
-
-Der logges aldrig hemmeligheder (API-nøgle, SMTP-adgangskode).
-Filen roteres ved 1 MB, og der gemmes 5 gamle filer.
-
-Miljøvariabler:
-  AUDIT_LOG_FILE      sti til filen (standard: logs/audit.jsonl)
-  AUDIT_LOG_DISABLED  sæt til 1 for at slå audit-loggen fra
-"""
+"""Audit-log: én JSON-linje pr. vigtig hændelse i logs/audit.jsonl."""
 
 import json
 import logging
@@ -37,7 +23,7 @@ class AuditLog:
         if self._logger is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             logger = logging.getLogger(f"audit.{self.path}")
-            logger.propagate = False  # Audit-linjer skal kun i filen, ikke i konsollen
+            logger.propagate = False
             logger.setLevel(logging.INFO)
             if not logger.handlers:
                 handler = RotatingFileHandler(self.path, maxBytes=1_000_000, backupCount=5, encoding="utf-8")
@@ -55,7 +41,6 @@ class AuditLog:
         try:
             self._get_logger().info(json.dumps(entry, ensure_ascii=False, default=str))
         except OSError:
-            # Kan filen ikke skrives (fx skrivebeskyttet mappe), må styringen ikke stoppe.
             self.enabled = False
 
 

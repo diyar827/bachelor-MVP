@@ -44,7 +44,6 @@ def test_read_and_calculation_endpoints_stay_open(secured):
 
 
 def test_dashboard_gets_key_only_from_local_machine(secured):
-    # TestClient kalder fra "testclient" (ikke en lokal adresse): ingen nøgle i siden
     assert KEY not in secured.get("/").text
     local = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
     assert f'<meta name="api-key" content="{KEY}">' in local.get("/").text
@@ -88,4 +87,4 @@ def test_api_calls_are_audited(secured, monkeypatch, tmp_path):
     entries = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
     assert [e["status"] for e in entries] == [401, 200]
     assert [e["authorized"] for e in entries] == [False, True]
-    assert KEY not in (tmp_path / "audit.jsonl").read_text()  # Nøglen logges aldrig
+    assert KEY not in (tmp_path / "audit.jsonl").read_text()

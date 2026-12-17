@@ -8,9 +8,7 @@ MAX_ADJUSTMENT_PER_STEP = 2.0      # Sikkerhedsgrænse: maks. ændring pr. regul
 MIN_SETPOINT = 16.0                # Laveste setpoint systemet må foreslå
 MAX_SETPOINT = 26.0                # Højeste setpoint systemet må foreslå
 
-# Automatikkens grænse: agent, ML-model, beslutningstræ og regler må aldrig sætte et mål
-# uden for dette interval, heller ikke når gæstens valg og ML-modellens korrektion lægges
-# sammen. Kun teknikeren må gå uden for grænsen via systemcenteret.
+# Automatikkens grænse (kun teknikeren må gå uden for den)
 AUTO_MIN_SETPOINT = 17.0
 AUTO_MAX_SETPOINT = 23.0
 
@@ -34,8 +32,7 @@ MAX_JUMP = 3.0                     # Maks. realistisk ændring mellem to måling
 STUCK_MINUTES = 30                 # Aktiv styring i så mange minutter ...
 STUCK_RANGE = 0.2                  # ... uden at temperaturen flytter sig mere end dette
 
-# Systemcenter: tilladte intervaller og trin for værelsesindstillinger (°C).
-# Ret her for at give mere eller mindre spillerum.
+# Systemcenter: tilladte intervaller og trin (min, max, trin) for værelsesindstillinger (°C)
 SETTINGS_LIMITS = {
     "setpoint": (16.0, 28.0, 0.5),          # ønsket, varme- og kølesetpunkt, komfortgrænser
     "standby_heating": (12.0, 20.0, 0.5),   # laveste temperatur i standby
@@ -48,8 +45,7 @@ SETTINGS_LIMITS = {
 }
 MIN_DEADBAND = 1.0                 # Mindste afstand mellem varme- og kølesetpunkt
 
-# Svingninger ("oscillation"): temperaturen pendler op og ned, mens anlægget kører.
-# Grænserne er afprøvet mod 24 simulerede timer uden scenarier (ingen falske alarmer).
+# Svingninger ("oscillation")
 OSC_MIN_DIRECTION_CHANGES = 3      # Mindst så mange retningsskift inden for den seneste time ...
 OSC_MIN_AMPLITUDE = 1.5            # ... og mindst så stor forskel på højeste og laveste måling (°C)
 OSC_MIN_STEP = 0.2                 # Ændringer under dette (sensorstøj) tæller ikke som en retning

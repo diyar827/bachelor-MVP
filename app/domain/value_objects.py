@@ -1,8 +1,4 @@
-"""Value objects: små, uforanderlige værdier, der validerer sig selv.
-
-Et value object har ingen identitet. To temperaturer på 21,5 °C er den samme værdi.
-De er `frozen`, så de ikke kan ændres ved et uheld, efter de er oprettet.
-"""
+"""Value objects: små, uforanderlige værdier, der validerer sig selv."""
 
 import re
 from dataclasses import dataclass
@@ -38,11 +34,7 @@ class Temperature:
 
 @dataclass(frozen=True)
 class Setpoint:
-    """Et mål for rumtemperaturen, som automatikken må sætte.
-
-    Domæneregel: automatikken holder sig ALTID inden for 17–23 °C
-    (config.AUTO_MIN_SETPOINT–config.AUTO_MAX_SETPOINT). Kun en tekniker kan gå udenfor.
-    """
+    """Et mål for rumtemperaturen, som automatikken må sætte."""
 
     celsius: float
 

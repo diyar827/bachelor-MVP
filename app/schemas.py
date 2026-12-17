@@ -13,7 +13,6 @@ DecisionModel = Literal["rules", "decision_tree"]
 class TemperatureInput(BaseModel):
     """Data for ét hotelværelse på et givent tidspunkt."""
 
-    # allow_inf_nan=False afviser NaN/uendelig som ugyldige målinger
     model_config = ConfigDict(allow_inf_nan=False)
 
     room_temperature: float = Field(
