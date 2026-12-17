@@ -1,18 +1,4 @@
-"""Samler de tre dele til én anbefaling.
-
-Rækkefølge:
-1. Anomalidetektion – ved sensorfejl stoppes der, og handlingen er manual_review.
-2. Lineær regression foreslår en anbefalet temperatur (komforttemperatur ± lille korrektion).
-3. Handlingen (heat/cool/maintain/off) vælges af enten den regelbaserede styring eller
-   beslutningstræet, alt efter `decision_model`. Begge modellers forslag returneres altid,
-   så de kan sammenlignes.
-4. Ændringen begrænses af sikkerhedsgrænsen, og reguleringen simuleres gradvist.
-
-Automatikkens grænse: den anbefalede temperatur holdes ALTID inden for
-config.AUTO_MIN_SETPOINT–config.AUTO_MAX_SETPOINT (17–23 °C), også når ønsket temperatur
-(fx 20 °C + gæstens valg) og ML-modellens korrektion lægges sammen. Kun teknikeren kan gå
-uden for grænsen via systemcenteret (se app/room_settings.py).
-"""
+"""Samler de tre dele til én anbefaling."""
 
 from app import anomaly, control
 from app.domain.value_objects import Setpoint
@@ -37,7 +23,6 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
         data.hvac_running, data.oscillation_window,
     )
 
-    # Sikker handling ved mistanke om sensor-/anlægsfejl: rør ikke ved noget.
     if anomaly_result.suggested_action == "manual_review":
         response = RecommendationResponse(
             current_room_temperature=room,
@@ -76,8 +61,6 @@ def recommend(data: TemperatureInput, log: bool = True) -> RecommendationRespons
 
     if data.decision_model == "decision_tree":
         action = tree_action
-        # Træet siger kun retningen; størrelsen kommer fra den anbefalede temperatur.
-        # Mindst 0,5 °C, så retningen altid passer med handlingen (fx forkøling).
         if action == "heat":
             adjustment = control.clamp_adjustment(max(recommended - room, 0.5))
         elif action == "cool":

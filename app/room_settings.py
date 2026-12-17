@@ -1,33 +1,4 @@
-"""Indstillinger pr. værelse (systemcenteret) og hvordan de påvirker styringen.
-
-ALT ER SIMULERET: indstillingerne ændrer kun simuleringens tilstand. Der er ingen
-forbindelse til et rigtigt A/C-, HVAC- eller CTS-anlæg.
-
-Temperaturskalaen (lav → høj):
-
-    standby varme  <  varmesetpunkt  ≤  komfort min  ≤  ønsket  ≤  komfort max  ≤  kølesetpunkt  <  standby køl
-
-Standard for alle værelser: ønsket 20 °C, komfortområde 17–23 °C (= automatikkens grænse),
-varmesetpunkt 17 °C, kølesetpunkt 23 °C og standby-nødgrænser 16/24 °C.
-
-- Ønsket setpunkt:   standardtemperaturen (20 °C). Standby-værelser sigter efter den.
-- Setpunktsstiller:  gæstens justering (±3 °C, i K). Lægges til ønsket setpunkt, så et optaget
-                     værelse sigter efter 17–23 °C. Nulstilles ved check-out.
-- Komfortområde:     det beregnede setpunkt (ML + gæst) holdes altid inden for dette interval.
-                     Standard er 17–23 °C. Kun teknikeren må ændre det i systemcenteret.
-- Varmesetpunkt:     kommer temperaturen under varmesetpunktet minus hysterese, varmes der altid.
-- Kølesetpunkt:      kommer temperaturen over kølesetpunktet plus hysterese, køles der altid.
-- Hysterese:         hvor langt temperaturen skal væk fra setpunktet, før anlægget skifter
-                     mellem varme, køling og at holde temperaturen. Undgår hurtige skift.
-- Standby:           et tomt, udtjekket værelse sigter efter ønsket setpunkt (20 °C).
-                     Standby varme/køl er ydre nødgrænser: uden for dem varmes/køles der altid.
-- Teknikerens setpunkt: sætter teknikeren ønsket setpunkt uden for 17–23 °C (og udvider
-                     komfortområdet), bruges det direkte. Det er den eneste vej uden for grænsen.
-- Varme/køling fra:  så bruges den handling aldrig, uanset hvad modellerne foreslår.
-- Badeværelse:       eget setpunkt med gulvvarme og egen hysterese (gulvvarmen tænder under
-                     setpunkt − hysterese/2 og slukker over setpunkt + hysterese/2). I standby
-                     bruges badeværelsets standby-setpunkt.
-"""
+"""Indstillinger pr. værelse (systemcenteret) og hvordan de påvirker styringen."""
 
 from dataclasses import dataclass
 from typing import Literal, Optional
@@ -126,10 +97,7 @@ class RoomSettings(BaseModel):
 
     @classmethod
     def defaults_for(cls, target: float = config.DEFAULT_TARGET_TEMPERATURE) -> "RoomSettings":
-        """Standardindstillinger: komfortområdet er automatikkens grænse (17–23 °C).
-
-        Ligger target uden for grænsen (kun teknikeren), udvides området, så det er gyldigt.
-        """
+        """Standardindstillinger: komfortområdet er automatikkens grænse (17–23 °C)."""
         low = min(config.AUTO_MIN_SETPOINT, target)
         high = max(config.AUTO_MAX_SETPOINT, target)
         return cls(
@@ -195,24 +163,13 @@ def apply_settings(
     recommended: float,
     previous_action: str = "maintain",
 ) -> ClimateDecision:
-    """Læg værelsets indstillinger oven på modellernes forslag.
-
-    Rækkefølgen er: komfortområde (17–23 °C) / teknikerens setpunkt → standby (ledigt
-    værelse) → faste varme/køle-grænser → varme/køl slået fra. Sikkerhed (manuel kontrol)
-    og agentens pause håndteres før dette. previous_action bruges ikke længere, men
-    beholdes, så eksisterende kald virker.
-    """
+    """Læg værelsets indstillinger oven på modellernes forslag."""
     s = settings
     note = ""
-    # Målet (inkl. gæstens valg og ML-korrektionen) holdes inden for komfortområdet, som
-    # standard 17–23 °C. Gæstens valg ligger allerede i målet, ML-modellen fik (se hotel.py).
     recommended = min(max(recommended, s.comfort_min), s.comfort_max)
     if s.technician_override:
-        # Kun teknikeren må gå uden for 17–23 °C: så bruges teknikerens setpunkt direkte.
         recommended = s.desired_setpoint
         note = f"Teknikerens setpunkt {s.desired_setpoint:.1f} °C (uden for automatikkens grænse)."
-    # Er setpunktet flyttet, så handlingen ikke længere giver mening, holdes temperaturen i stedet
-    # (fx: modellen ville køle mod 18,5 °C, men komfortgrænsen siger mindst 20 °C).
     if (action == "cool" and reading <= recommended) or (action == "heat" and reading >= recommended):
         action = "maintain"
     if s.technician_override and action in ("maintain", "off"):
@@ -222,8 +179,6 @@ def apply_settings(
             action = "cool"
 
     if s.standby_enabled and not occupied:
-        # Standby: et tomt værelse sigter efter standardtemperaturen (modellerne har fået den
-        # som mål). Standby varme/køl er kun ydre nødgrænser.
         if reading < s.standby_heating_setpoint:
             action, note = "heat", "Standby: under nødgrænsen, der varmes."
         elif reading > s.standby_cooling_setpoint:

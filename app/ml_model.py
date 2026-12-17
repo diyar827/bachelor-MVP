@@ -1,17 +1,4 @@
-"""Del 3: Simpel ML-baseret temperaturanbefaling.
-
-PROTOTYPE – IKKE EN PRODUKTIONSKLAR AI-MODEL.
-Der findes ingen rigtige historiske data i MVP'en, så modellen trænes på et lille
-syntetisk datasæt, der genereres ved opstart. Formålet er kun at vise, hvordan en
-ML-komponent kan indgå i løsningen.
-
-Modellen (lineær regression) forudsiger en lille korrektion (offset) til
-komforttemperaturen ud fra:
-- aktuel rumtemperatur
-- aktuel udetemperatur
-- forventet udetemperatur (gennemsnit af vejrudsigten)
-- tidspunkt (time på døgnet, kodet som sin/cos)
-"""
+"""Del 3: Simpel ML-baseret temperaturanbefaling."""
 
 import math
 from typing import List, Optional, Tuple
@@ -32,20 +19,13 @@ def _features(room: float, outdoor: float, forecast_mean: float, hour: int) -> L
 
 
 def generate_synthetic_data(n: int = 500, seed: int = 42):
-    """Lav et syntetisk datasæt.
-
-    Den 'sande' sammenhæng (som modellen skal lære) er en simpel antagelse:
-    - Om natten foretrækkes op til 1 °C lavere temperatur.
-    - Stiger udetemperaturen, sænkes setpointet lidt (forkøling), og omvendt.
-    - Lidt støj for at efterligne virkelige data.
-    """
+    """Lav et syntetisk datasæt."""
     rng = np.random.default_rng(seed)
     room = rng.uniform(15, 30, n)
     outdoor = rng.uniform(-10, 35, n)
     forecast = outdoor + rng.normal(0, 4, n)
     hour = rng.integers(0, 24, n)
 
-    # Natteffekt som glat kurve: -1 °C ved midnat, 0 °C ved middag
     night_effect = -0.5 * (1 + np.cos(2 * np.pi * hour / 24))
     offset = night_effect - 0.1 * (forecast - outdoor) + rng.normal(0, 0.2, n)
 
@@ -76,11 +56,10 @@ class TemperatureModel:
 
         confidence = self.r2
         if not forecast:
-            confidence *= 0.8  # Mindre sikker uden vejrudsigt
+            confidence *= 0.8
         if not (15 <= room <= 30 and -10 <= outdoor <= 35):
-            confidence *= 0.6  # Uden for det område modellen er trænet på
+            confidence *= 0.6
         return round(target + offset, 1), round(confidence, 2)
 
 
-# Én delt instans, der trænes når modulet indlæses
 model = TemperatureModel()

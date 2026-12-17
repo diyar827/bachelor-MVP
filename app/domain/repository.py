@@ -1,9 +1,4 @@
-"""Repository-grænseflade for værelser.
-
-Domænet beskriver KUN, hvad det har brug for. Implementeringen (i hukommelsen, indlæst
-fra data/rooms.json) ligger i app/infrastructure/room_repository.py. En database kunne
-erstatte den uden at ændre domænet.
-"""
+"""Repository-grænseflade for værelser."""
 
 from typing import Iterable, List, Optional, Protocol
 

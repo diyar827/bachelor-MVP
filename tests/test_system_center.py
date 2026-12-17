@@ -20,7 +20,7 @@ def new_hotel(season="vinter"):
 
 def test_default_settings_are_valid_for_all_targets():
     for target in [17.0, 20.0, 21.5, 23.0, 16.0, 25.0]:
-        RoomSettings.defaults_for(target)  # Rejser fejl, hvis ugyldig
+        RoomSettings.defaults_for(target)
 
 
 def test_default_settings_use_20_degrees_and_17_to_23_comfort():
@@ -80,34 +80,31 @@ def test_cooling_disabled_never_cools():
 
 
 def test_standby_in_vacant_room_aims_for_20_degrees():
-    # Standby sigter efter standardtemperaturen (modellernes mål), ikke et bånd på 18-26,5 °C
     s = RoomSettings.defaults_for()
     d = apply_settings(s, 18.5, occupied=False, action="heat", recommended=20.0)
     assert d.action == "heat" and d.recommended == 20.0 and "Standby" in d.note
     d = apply_settings(s, 21.5, occupied=False, action="cool", recommended=20.0)
     assert d.action == "cool" and d.recommended == 20.0
     assert apply_settings(s, 20.0, occupied=False, action="maintain", recommended=20.0).mode == "standby"
-    # Uden for nødgrænserne (16/24 °C) varmes/køles der altid, også hvis modellen siger "off"
     assert apply_settings(s, 15.5, occupied=False, action="off", recommended=20.0).action == "heat"
     assert apply_settings(s, 24.5, occupied=False, action="off", recommended=20.0).action == "cool"
 
 
 def test_hard_limits_with_hysteresis():
-    s = RoomSettings.defaults_for()  # varme 17, køl 23, hysterese 1
+    s = RoomSettings.defaults_for()
     assert apply_settings(s, 15.9, True, "maintain", 20.0).action == "heat"
     assert apply_settings(s, 16.1, True, "maintain", 20.0).action == "maintain"
     assert apply_settings(s, 24.1, True, "maintain", 20.0).action == "cool"
 
 
 def test_recommended_setpoint_is_kept_in_comfort_range():
-    s = RoomSettings.defaults_for()  # komfort 17-23 = automatikkens grænse
+    s = RoomSettings.defaults_for()
     assert apply_settings(s, 20.0, True, "maintain", 15.0).recommended == 17.0
     assert apply_settings(s, 20.0, True, "maintain", 25.0).recommended == 23.0
     assert apply_settings(s, 20.0, True, "maintain", 21.5).recommended == 21.5
 
 
 def test_only_technician_may_go_outside_17_to_23():
-    # Teknikeren sætter 25 °C i systemcenteret (og udvider komfortområdet): det bruges direkte
     s = RoomSettingsUpdate(comfort_max=25.0, cooling_setpoint=25.0, standby_cooling_setpoint=26.0,
                            desired_setpoint=25.0).merged(RoomSettings.defaults_for())
     assert s.technician_override
@@ -168,7 +165,6 @@ def test_settings_api_validates_and_confirms(client):
 def test_window_opened_while_cooling_pauses_ac_with_explanation():
     h = new_hotel(season="sommer")
     room = h.rooms["101"]
-    # Varmt værelse → A/C køler. Historikken sættes også, så der ikke ses et pludseligt spring.
     room.true_temp = room.reading = 27.5
     room.history = [27.5] * 7
     h.step()
@@ -184,7 +180,7 @@ def test_window_opened_while_cooling_pauses_ac_with_explanation():
 
 def test_window_closed_resumes_after_configured_delay():
     h = new_hotel()
-    h.agent.resume_delay_minutes = 20  # 2 skridt
+    h.agent.resume_delay_minutes = 20
     h.set_window("101", True)
     h.step()
     h.set_window("101", False)
@@ -220,14 +216,12 @@ def test_settings_change_does_not_override_manual_review():
 
 def test_setpoint_offset_must_stay_within_allowed_range():
     current = RoomSettings.defaults_for(22.0)
-    RoomSettingsUpdate(setpoint_offset=3.0).merged(current)  # Inden for ±3 K
+    RoomSettingsUpdate(setpoint_offset=3.0).merged(current)
     with pytest.raises(ValidationError, match="Setpunktsstilleren"):
         RoomSettingsUpdate(setpoint_offset=2.0, setpoint_offset_range=1.0).merged(current)
 
 
 def test_guest_offset_works_fully_and_is_not_added_twice():
-    # Tidligere blev gæstens valg låst til ±1,5 °C af varme-/kølesetpunktet. Nu ligger valget
-    # i målet, som modellerne får, og apply_settings lægger det ikke oven i igen.
     s = RoomSettings.defaults_for().model_copy(update={"setpoint_offset": 3.0})
     assert apply_settings(s, 22.0, True, "maintain", 23.0).recommended == 23.0
     assert apply_settings(s, 22.0, True, "maintain", 22.5).recommended == 22.5
@@ -238,7 +232,6 @@ def test_guest_offset_works_fully_and_is_not_added_twice():
 
 
 def test_action_follows_clamped_setpoint():
-    # Modellen vil køle mod 15,5 °C, men komfort min er 17 °C: så skal der ikke køles
     s = RoomSettings.defaults_for()
     d = apply_settings(s, 16.5, True, "cool", 15.5)
     assert d.action == "maintain" and d.recommended == s.comfort_min
@@ -249,12 +242,12 @@ def test_bathroom_validation_and_floor_heating_hysteresis():
 
     with pytest.raises(ValidationError, match="Badeværelsets standby"):
         RoomSettingsUpdate(bathroom_standby_setpoint=22.0).merged(RoomSettings.defaults_for(22.0))
-    s = RoomSettings.defaults_for(22.0)  # Badeværelse 22 °C, hysterese 2 °C
-    assert floor_heating_should_run(s, 20.9, True, False) is True    # Under 22 − 1
-    assert floor_heating_should_run(s, 22.5, True, True) is True     # Inden for båndet: bliv ved
+    s = RoomSettings.defaults_for(22.0)
+    assert floor_heating_should_run(s, 20.9, True, False) is True
+    assert floor_heating_should_run(s, 22.5, True, True) is True
     assert floor_heating_should_run(s, 22.5, True, False) is False
-    assert floor_heating_should_run(s, 23.1, True, True) is False    # Over 22 + 1
-    assert floor_heating_should_run(s, 18.5, False, False) is False  # Ledigt: standby 18 °C
+    assert floor_heating_should_run(s, 23.1, True, True) is False
+    assert floor_heating_should_run(s, 18.5, False, False) is False
     off = s.model_copy(update={"floor_heating_enabled": False})
     assert floor_heating_should_run(off, 15.0, True, False) is False
 
@@ -292,7 +285,6 @@ def test_room_status_for_bottom_bar():
 
 
 def test_no_response_only_counts_readings_while_hvac_runs():
-    # Temperaturen steg, før kølingen startede. Det må ikke ligne, at kølingen ikke virker.
     h = new_hotel(season="sommer")
     room = h.rooms["101"]
     room.history = [25.8, 25.9, 26.2, 26.4, 26.7, 26.3, 26.1, 25.8]
@@ -307,6 +299,6 @@ def test_a_quiet_day_gives_no_false_alarms(season):
     numbers = [f"{f}{n:02d}" for f in range(1, 4) for n in range(1, 21)]
     h = Hotel(numbers, season=season)
     h.random_windows = False
-    for _ in range(144):  # Ét døgn
+    for _ in range(144):
         h.step()
     assert [a.type for a in h.alerts] == []

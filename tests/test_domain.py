@@ -74,7 +74,7 @@ def test_failing_listener_does_not_stop_the_domain():
     errors = []
     h = Hotel(["101"], events=bus)
     h.events.publish(AlertRaised(None), on_error=errors.append)
-    h.raise_alert(h.rooms.get("101"), "very_hot", "Varmt")  # Må ikke kaste en fejl
+    h.raise_alert(h.rooms.get("101"), "very_hot", "Varmt")
     assert len(errors) == 1 and len(h.alerts) == 1
 
 

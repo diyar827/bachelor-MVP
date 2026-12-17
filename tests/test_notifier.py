@@ -84,4 +84,4 @@ def test_hotel_sends_one_mail_per_new_alert(monkeypatch):
         h.step()
     wait_for(sent, len(h.alerts))
     assert len(h.alerts) >= 1
-    assert len(sent) == len(h.alerts)  # Én mail pr. alarm, ingen gentagelser
+    assert len(sent) == len(h.alerts)

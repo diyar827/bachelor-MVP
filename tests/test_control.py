@@ -23,7 +23,6 @@ def test_cold_room_heats():
 
 
 def test_warmer_weather_ahead_precools():
-    # Inden for tolerancen, men det bliver markant varmere udenfor
     d = decide(room=22.5, target=22.0, outdoor=20.0, forecast=[24, 26, 28])
     assert d.action == "cool"
     assert "varmere" in d.reason

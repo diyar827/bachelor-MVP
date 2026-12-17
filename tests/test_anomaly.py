@@ -51,7 +51,7 @@ def test_oscillation_is_detected_while_hvac_runs():
     r = detect(22.1, SWINGING, hvac_running=True)
     assert "oscillation" in r.anomaly_types
     assert r.severity == "warning"
-    assert r.suggested_action == "maintain"  # Ingen risikabel handling fra detektionen selv
+    assert r.suggested_action == "maintain"
 
 
 def test_oscillation_needs_running_hvac():
@@ -60,16 +60,13 @@ def test_oscillation_needs_running_hvac():
 
 
 def test_smooth_regulation_is_not_oscillation():
-    # Jævn køling fra 25 °C mod 22 °C – stort udsving, men ingen retningsskift
     r = detect(22.4, [25.0, 24.5, 24.0, 23.5, 23.1, 22.7], hvac_running=True)
     assert "oscillation" not in r.anomaly_types
-    # Sensorstøj omkring setpunktet – mange små retningsskift, men lille udsving
     r = detect(22.0, [22.0, 22.1, 22.0, 22.1, 21.9, 22.1], hvac_running=True)
     assert not r.anomaly_detected
 
 
 def test_sensor_fault_still_gives_manual_review_not_oscillation():
-    # Svingende og med et urealistisk spring → sensorproblem, ikke svingning
     r = detect(22.0, [22.0, 23.8, 22.1, 27.5, 22.0], hvac_running=True)
     assert "sudden_change" in r.anomaly_types
     assert "oscillation" not in r.anomaly_types
