@@ -182,12 +182,17 @@ Alle felter er valgfrie. Uden mailopsætning vises alarmer kun i dashboardet.
 | Variabel | Formål |
 |---|---|
 | `API_KEY` | Nøgle til endpoints, der ændrer noget (header `X-API-Key`). Udfyldes af `start.py` |
-| `SMTP_HOST`, `SMTP_PORT` | Mailserver, fx `smtp.office365.com` og `587` |
-| `SMTP_USER`, `SMTP_PASSWORD` | Afsenderkonto |
+| `SMTP_HOST`, `SMTP_PORT` | Mailserver, fx `smtp.gmail.com` og `587` (port 465 med SSL virker også) |
+| `SMTP_USER`, `SMTP_PASSWORD` | Afsenderkonto og app-adgangskode (mellemrum fjernes automatisk) |
 | `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO` | Afsender og modtagere (komma-separeret) |
 | `ALERT_EMAIL_MAX_PER_MINUTE` | Maks. antal mails pr. minut (standard 10) |
 
-Mailopsætningen testes med **Send testmail** i dashboardet.
+Mailopsætningen testes med **Send testmail** i dashboardet. `.env` læses kun ved opstart.
+
+**Gmail (anbefalet):** slå 2-trinsbekræftelse til og lav en app-adgangskode på
+<https://myaccount.google.com/apppasswords>. Skolemails hos Microsoft 365 (`smtp.office365.com`)
+tillader ofte ikke SMTP-login fra programmer, men kan sagtens være modtager. Fejler testmailen,
+viser dashboardet årsagen og et råd (login afvist, SMTP-login slået fra eller ingen forbindelse).
 
 ### Docker (valgfrit)
 
